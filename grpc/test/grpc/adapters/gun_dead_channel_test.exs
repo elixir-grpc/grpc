@@ -238,6 +238,28 @@ defmodule GRPC.Client.Adapters.GunDeadChannelTest do
     end
   end
 
+  for pooled? <- [false, true] do
+    describe "channel with the default retries (pool_enabled: #{pooled?})" do
+      setup do
+        Application.put_env(:grpc, :pool_enabled, unquote(pooled?))
+        port = start_feature_server()
+        {:ok, channel} = GRPC.Stub.connect("localhost:#{port}")
+        # Gun keeps reconnecting after the test, so stop it.
+        on_exit(fn -> GRPC.Stub.disconnect(channel) end)
+        %{channel: channel}
+      end
+
+      test "calls while Gun reconnects fail at once", %{channel: channel} do
+        stop_server_and_wait_for_gun_down(conn_pid(channel))
+
+        {elapsed_us, results} = :timer.tc(fn -> rpc_results(channel) end)
+
+        assert_unavailable(results)
+        assert elapsed_us < 1_000_000
+      end
+    end
+  end
+
   # A pool opens a new connection when one dies, so with the server up a call
   # reaches a live connection. To test the case where no connection is
   # available, the server goes away first, so the pool cannot reconnect.

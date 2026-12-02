@@ -1,7 +1,7 @@
 defmodule GRPC.Integration.ConnectionTest do
   use GRPC.Integration.TestCase
 
-  # Gun's adapter installs its own retry_fun (≈1s base); override for a fast reconnect.
+  # Gun's adapter installs its own retry_fun (100 ms, then ≈1.6s base); override for a fast reconnect.
   def fast_retry_fun(retries, _opts), do: %{retries: retries - 1, timeout: 10}
 
   test "reconnection works" do
@@ -15,8 +15,15 @@ defmodule GRPC.Integration.ConnectionTest do
       )
 
     assert {:ok, _} = channel |> Routeguide.RouteGuide.Stub.get_feature(point)
+    attach_events([[:grpc, :client, :transport, :connected]])
     :ok = GRPC.Server.stop(server)
     {:ok, _, _} = reconnect_server(server, port)
+
+    # Calls fail with UNAVAILABLE until Gun has reconnected.
+    assert_receive {[:grpc, :client, :transport, :connected], _,
+                    %{reconnect: true, target: {_, ^port}}},
+                   5_000
+
     assert {:ok, _} = channel |> Routeguide.RouteGuide.Stub.get_feature(point)
     {:ok, _} = GRPC.Stub.disconnect(channel)
     :ok = GRPC.Server.stop(server)

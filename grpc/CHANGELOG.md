@@ -4,6 +4,7 @@
 
 ### Behavior Changes
 
+  * The Gun adapter fails a call with `UNAVAILABLE` at once while Gun reconnects after a dropped connection. Before, Gun queued the call until it reconnected or the deadline passed, so the call returned `DEADLINE_EXCEEDED`, and Gun could still send it after the caller had given up (#662). Gun's first reconnect attempt, after a drop or a failed connect, now waits about 100 ms instead of about 1 s, and the backoff after it is as before.
   * The optional `:gun` dependency is now `~> 2.8.0` (was `~> 2.7.0`), with cowlib 2.22.0. Gun 2.7 and earlier crash on a DATA frame that cowlib 2.22 reports for a stream that was already reset, and gun 2.8 handles it, so an app on cowlib 2.22 or later needs gun 2.8. Gun 2.8 requires cowlib 2.22.0 or newer. The lock files now use cowboy 2.21.0, the first cowboy that handles the same cowlib 2.22 return value.
 
 ### Bug Fixes
