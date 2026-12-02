@@ -8,6 +8,8 @@
 
   * `GRPC.Server.Supervisor` crashed on unix sockets (`adapter_opts: [ip: {:local, path}]`). This is now fixed (#665).
 
+  * Gzip replies now work with Python, C++ and Ruby clients. They send `grpc-accept-encoding: identity, deflate, gzip`, with spaces, and the server did not find `gzip` in that list, so the call failed with `INTERNAL`.
+
 ## v1.1.0 - 2026-11-13
 
 ### Enhancements
