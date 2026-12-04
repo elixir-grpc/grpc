@@ -42,6 +42,10 @@ defmodule GRPC.Client.Pool do
     end
   rescue
     _ -> :ok
+  catch
+    # Supervisor.stop/2 exits when the supervisor is already gone, or is
+    # stopping with another reason, such as :shutdown when the node stops.
+    :exit, _ -> :ok
   end
 
   @spec checkout(reference()) ::
