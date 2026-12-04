@@ -9,6 +9,7 @@
 ### Bug Fixes
 
   * The Mint adapter no longer leaks a `StreamResponseProcess` when the call to the connection process exits, because the process is gone, dies during the call, or takes longer than the call timeout.
+  * `GRPC.Client.Connection` no longer crashes in `terminate/2` when its pool supervisor is already stopping, as it can be when the node shuts down. `GRPC.Client.Pool.stop_for_address/1` rescued exceptions but not exits, and `Supervisor.stop/2` exits when the supervisor ends with another reason than the one asked for (#672).
 
 ## v1.1.0 - 2026-11-13
 
