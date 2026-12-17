@@ -529,6 +529,22 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
+  describe "handle_info - GOAWAY on an idle connection - with retry" do
+    setup :valid_connection_with_retry
+
+    test "closes the socket of the connection it replaces", %{process_pid: pid} do
+      wait_until_open(pid)
+      old_socket = :sys.get_state(pid).conn.socket
+
+      goaway_frame = <<8::24, 0x07, 0, 0::32, 0::32, 0::32>>
+      send(pid, {:tcp, old_socket, goaway_frame})
+
+      new_state = :sys.get_state(pid)
+      assert new_state.conn.socket != old_socket
+      assert Port.info(old_socket) == nil
+    end
+  end
+
   describe "handle_info - duplicate connection close notifications" do
     @describetag private_endpoint: ReconnectUnavailableEndpoint
     setup :start_private_endpoint
