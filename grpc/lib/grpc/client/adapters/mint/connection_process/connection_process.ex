@@ -686,6 +686,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp maybe_attempt_reconnect(state) do
+      # A GOAWAY leaves the socket open for reading, and nothing else closes it.
+      {:ok, closed_conn} = Mint.HTTP.close(state.conn)
+      state = State.update_conn(state, closed_conn)
       next_attempt = state.retry_attempt + 1
 
       Logger.info(
