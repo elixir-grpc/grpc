@@ -267,9 +267,8 @@ if Code.ensure_loaded?(Mint.HTTP) do
           {:noreply, state}
 
         request_ref ->
-          state
-          |> cancel_dead_stream(request_ref, pid, reason)
-          |> check_connection_status(nil)
+          new_state = cancel_dead_stream(state, request_ref, pid, reason)
+          {:noreply, new_state, {:continue, :check_connection_status}}
       end
     end
 
@@ -524,7 +523,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
             |> StreamResponseProcess.consume(:error, error)
           end
 
-          state |> State.update_conn(conn) |> check_connection_status(nil)
+          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
       end
     end
 
@@ -551,7 +550,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
             |> StreamResponseProcess.consume(:error, error)
           end
 
-          state |> State.update_conn(conn) |> check_connection_status(nil)
+          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
       end
     end
 

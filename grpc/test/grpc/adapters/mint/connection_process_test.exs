@@ -461,7 +461,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
           state
         )
 
-      assert {:stop, :normal, _new_state} =
+      assert {:noreply, _new_state, {:continue, :check_connection_status}} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
 
       assert_receive {:tag, {:error, %Mint.TransportError{reason: :closed, __exception__: true}}},
@@ -476,13 +476,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Close connection to simulate an error (like the server closing the connection before we update state)
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      assert {:stop, :normal, _new_state} =
+      assert {:noreply, _new_state, {:continue, :check_connection_status}} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
 
       response_state = :sys.get_state(response_pid)
 
-      assert [{:error, %Mint.TransportError{reason: :closed}} | _] =
-               :queue.to_list(response_state.responses)
+      assert :queue.to_list(response_state.responses) == [
+               error: %Mint.TransportError{reason: :closed, __exception__: true}
+             ]
     end
   end
 
