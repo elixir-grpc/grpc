@@ -198,8 +198,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       request = {:request, method, path, headers, :stream, [stream_response_pid: self()]}
       response = ConnectionProcess.handle_call(request, nil, state)
 
-      assert {:reply, {:error, error}, new_state} = response
-      assert state.conn == new_state.conn
+      assert {:reply, {:error, error}, new_state, {:continue, :check_connection_status}} =
+               response
+
+      refute Mint.HTTP.open?(new_state.conn)
       assert %Mint.TransportError{__exception__: true, reason: :closed} == error
     end
   end
@@ -260,7 +262,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       response = ConnectionProcess.handle_call(request, nil, state)
 
-      assert {:reply, {:error, error}, _new_state} = response
+      assert {:reply, {:error, error}, _new_state, {:continue, :check_connection_status}} =
+               response
+
       assert %Mint.TransportError{reason: :closed} == error
     end
   end
@@ -284,7 +288,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       response = ConnectionProcess.handle_call({:stream_body, request_ref, :eof}, nil, state)
 
-      assert {:reply, {:error, error}, _new_state} = response
+      assert {:reply, {:error, error}, _new_state, {:continue, :check_connection_status}} =
+               response
+
       assert %Mint.TransportError{__exception__: true, reason: :closed} == error
     end
 
@@ -455,7 +461,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
           state
         )
 
-      assert {:noreply, _new_state} =
+      assert {:stop, :normal, _new_state} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
 
       assert_receive {:tag, {:error, %Mint.TransportError{reason: :closed, __exception__: true}}},
@@ -470,14 +476,76 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Close connection to simulate an error (like the server closing the connection before we update state)
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      assert {:noreply, _new_state} =
+      assert {:stop, :normal, _new_state} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
 
       response_state = :sys.get_state(response_pid)
 
-      assert :queue.to_list(response_state.responses) == [
-               error: %Mint.TransportError{reason: :closed, __exception__: true}
-             ]
+      assert [{:error, %Mint.TransportError{reason: :closed}} | _] =
+               :queue.to_list(response_state.responses)
+    end
+  end
+
+  describe "a send that finds the socket closed takes the connection down" do
+    setup :quiet_connection
+    setup :valid_stream_request
+
+    setup %{process_pid: pid} do
+      # A socket closed by its owner sends no `:tcp_closed`, so only the failed
+      # send can report it.
+      :sys.replace_state(pid, fn state ->
+        :ok = :gen_tcp.close(state.conn.socket)
+        state
+      end)
+
+      :ok
+    end
+
+    for body <- [:stream, "body"] do
+      test "request with body #{inspect(body)}", %{
+        process_pid: pid,
+        request: {method, path, headers},
+        stream_response_pid: response_pid
+      } do
+        assert {:error, %Mint.TransportError{reason: :closed}} =
+                 ConnectionProcess.request(pid, method, path, headers, unquote(body),
+                   stream_response_pid: response_pid
+                 )
+
+        assert_connection_down(pid)
+      end
+    end
+
+    # The largest body is over the default window of 65,535 bytes, so it is sent in chunks.
+    for {name, body} <- [
+          {"a body", "body"},
+          {"a body in chunks", String.duplicate("a", 65_536)},
+          {"the end of the body", :eof}
+        ] do
+      test "stream #{name}", %{process_pid: pid, request_ref: request_ref} do
+        assert {:error, %Mint.TransportError{reason: :closed}} =
+                 ConnectionProcess.stream_request_body(pid, request_ref, unquote(body))
+
+        assert_connection_down(pid)
+      end
+    end
+
+    test "cancel a request", %{process_pid: pid, request_ref: request_ref} do
+      assert {:error, %Mint.TransportError{reason: :closed}} =
+               ConnectionProcess.cancel(pid, request_ref)
+
+      assert_connection_down(pid)
+    end
+
+    @tag :capture_log
+    test "cancel the request of a dead response process", %{
+      process_pid: pid,
+      stream_response_pid: response_pid
+    } do
+      Process.unlink(response_pid)
+      Process.exit(response_pid, :kill)
+
+      assert_connection_down(pid)
     end
   end
 
@@ -1151,6 +1219,11 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       pid: response_pid,
       ref: ref
     }
+  end
+
+  defp assert_connection_down(pid) do
+    assert_receive {:elixir_grpc, :connection_down, ^pid}, 1_000
+    assert_process_exits(pid)
   end
 
   # The process stops itself once its stream is done.

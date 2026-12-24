@@ -171,7 +171,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
         {:error, conn, reason} ->
           new_state = State.update_conn(state, conn)
-          {:reply, {:error, reason}, new_state}
+          {:reply, {:error, reason}, new_state, {:continue, :check_connection_status}}
       end
     end
 
@@ -199,7 +199,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
         {:error, conn, reason} ->
           new_state = State.update_conn(state, conn)
-          {:reply, {:error, reason}, new_state}
+          {:reply, {:error, reason}, new_state, {:continue, :check_connection_status}}
       end
     end
 
@@ -217,7 +217,8 @@ if Code.ensure_loaded?(Mint.HTTP) do
             {:reply, {:error, @goaway_error}, state, {:continue, :check_connection_status}}
 
           {:error, conn, error} ->
-            {:reply, {:error, error}, State.update_conn(state, conn)}
+            {:reply, {:error, error}, State.update_conn(state, conn),
+             {:continue, :check_connection_status}}
         end
       else
         {:reply, :ok, state}
@@ -236,8 +237,12 @@ if Code.ensure_loaded?(Mint.HTTP) do
       state = process_response({:done, request_ref}, state)
 
       case Mint.HTTP2.cancel_request(state.conn, request_ref) do
-        {:ok, conn} -> {:reply, :ok, State.update_conn(state, conn)}
-        {:error, conn, error} -> {:reply, {:error, error}, State.update_conn(state, conn)}
+        {:ok, conn} ->
+          {:reply, :ok, State.update_conn(state, conn)}
+
+        {:error, conn, error} ->
+          {:reply, {:error, error}, State.update_conn(state, conn),
+           {:continue, :check_connection_status}}
       end
     end
 
@@ -262,8 +267,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
           {:noreply, state}
 
         request_ref ->
-          new_state = cancel_dead_stream(state, request_ref, pid, reason)
-          {:noreply, new_state}
+          state
+          |> cancel_dead_stream(request_ref, pid, reason)
+          |> check_connection_status(nil)
       end
     end
 
@@ -518,7 +524,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
             |> StreamResponseProcess.consume(:error, error)
           end
 
-          {:noreply, State.update_conn(state, conn)}
+          state |> State.update_conn(conn) |> check_connection_status(nil)
       end
     end
 
@@ -545,7 +551,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
             |> StreamResponseProcess.consume(:error, error)
           end
 
-          check_request_stream_queue(State.update_conn(state, conn))
+          state |> State.update_conn(conn) |> check_connection_status(nil)
       end
     end
 
@@ -768,6 +774,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
       round(timeout + jitter * timeout)
     end
 
+    # Also needed after a failed send. Mint 1.12 and later close the socket then, which
+    # discards a `:tcp_closed` that was not read yet, so no message reports the closed
+    # connection.
     defp check_connection_status(state, reason) do
       cond do
         Mint.HTTP.open?(state.conn) ->
