@@ -1,5 +1,5 @@
 defmodule GRPC.Server.Adapters.Cowboy.DeadlineAfterReplyTest do
-  use GRPC.Integration.TestCase, async: false
+  use GRPC.Integration.TestCase, async: true
 
   @abort [:grpc, :server, :rpc, :abort]
 

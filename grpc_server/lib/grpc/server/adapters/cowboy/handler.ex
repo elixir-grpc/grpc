@@ -641,7 +641,10 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     stream_grpcweb_trailers(req, all_trailers, state)
     :cowboy_req.stream_trailers(all_trailers, req)
 
-    if state[:handling_timer], do: Process.cancel_timer(state.handling_timer)
+    if state[:handling_timer] do
+      Process.cancel_timer(state.handling_timer)
+    end
+
     {:ok, req, Map.put(state, :reply_done?, true)}
   end
 
