@@ -210,7 +210,7 @@ defmodule GRPC.Message do
   # Gives `:error` for a line without a colon.
   defp parse_trailers(data) do
     data
-    |> String.split("\r\n")
+    |> String.split("\r\n", trim: true)
     |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->
       case String.split(line, ":", parts: 2) do
         [key, value] -> {:cont, {:ok, Map.put(acc, key, String.trim(value))}}

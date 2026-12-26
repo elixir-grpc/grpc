@@ -49,6 +49,16 @@ defmodule GRPC.MessageTest do
              )
   end
 
+  test "from_data/2 accepts a trailers block that ends with CRLF" do
+    block = "grpc-status: 0\r\ngrpc-message: \r\n"
+
+    assert {:trailers, %{"grpc-status" => "0", "grpc-message" => ""}, <<>>} =
+             GRPC.Message.from_data(
+               %{compressor: nil},
+               <<0x80, byte_size(block)::32, block::binary>>
+             )
+  end
+
   test "from_data/2 gives INTERNAL, rather than raising, for a message that does not decompress" do
     assert {:error, %GRPC.RPCError{status: 13}} =
              GRPC.Message.from_data(%{compressor: GRPC.Compressor.Gzip}, <<1, 3::32, "abc">>)
