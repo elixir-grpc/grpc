@@ -250,6 +250,16 @@ defmodule GRPC.Client.Adapters.GunTest do
     end
   end
 
+  describe "retry_fun/2" do
+    test "waits about 100 ms for the first attempt, then backs off" do
+      assert %{retries: 99, timeout: first} = Gun.retry_fun(100, %{})
+      assert first in 80..120
+
+      assert %{retries: 98, timeout: timeout} = Gun.retry_fun(99, %{})
+      assert timeout in 1_280..1_920
+    end
+  end
+
   describe "transport telemetry" do
     test "reports lifecycle, settings, occupancy, loss, recovery, and stop", %{
       port: port,
