@@ -177,7 +177,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         payload: %{response: {:ok, %{request_ref: request_ref}}}
       } = stream
 
-      ConnectionProcess.cancel(conn_pid, request_ref)
+      ConnectionProcess.cancel(conn_pid, request_ref, 5_000)
     end
 
     # After GOAWAY the connection process fails the call with UNAVAILABLE and gives the
@@ -502,9 +502,14 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
       response =
         try do
-          ConnectionProcess.request(pid, "POST", path, headers, body,
-            stream_response_pid: stream_response_pid,
-            codec: stream.codec
+          ConnectionProcess.request(
+            pid,
+            "POST",
+            path,
+            headers,
+            body,
+            stream_response_pid,
+            stream.codec
           )
         catch
           :exit, reason ->

@@ -17,7 +17,7 @@ defmodule GRPC.Integration.ClientContentTypeTest do
 
   for adapter <- [Gun, Mint] do
     test "#{inspect(adapter)} rejects a non-gRPC Content-Type despite valid gRPC frames" do
-      channel = connect(unquote(adapter), "image/jpeg")
+      channel = connect(unquote(adapter), "image/jpeg", GRPC.Codec.Proto)
 
       assert {:error, %GRPC.RPCError{status: @unknown}} =
                Helloworld.Greeter.Stub.say_hello(channel, %Helloworld.HelloRequest{},
@@ -26,7 +26,7 @@ defmodule GRPC.Integration.ClientContentTypeTest do
     end
 
     test "#{inspect(adapter)} accepts the same reply with a gRPC Content-Type" do
-      channel = connect(unquote(adapter), "application/grpc")
+      channel = connect(unquote(adapter), "application/grpc", GRPC.Codec.Proto)
 
       assert {:ok, %Helloworld.HelloReply{message: "reply"}} =
                Helloworld.Greeter.Stub.say_hello(channel, %Helloworld.HelloRequest{},
@@ -62,7 +62,7 @@ defmodule GRPC.Integration.ClientContentTypeTest do
              )
   end
 
-  defp connect(adapter, content_type, codec \\ GRPC.Codec.Proto) do
+  defp connect(adapter, content_type, codec) do
     ref = {__MODULE__, make_ref()}
     reply = codec.encode(%Helloworld.HelloReply{message: "reply"}) |> IO.iodata_to_binary()
     frame = <<0, byte_size(reply)::32, reply::binary>>

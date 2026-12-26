@@ -39,28 +39,28 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       logs =
         capture_log(fn ->
           assert {:error, %Mint.TransportError{reason: :econnrefused}} ==
-                   ConnectionProcess.start_link(:http, "localhost", 12345)
+                   ConnectionProcess.start_link(:http, "localhost", 12345, [])
         end)
 
       assert logs =~ "unable to establish a connection"
     end
 
     test "connects insecurely (default options)", %{port: port} do
-      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port)
+      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port, [])
       assert Process.alive?(pid)
     end
   end
 
   describe "disconnect/1" do
     test "stop the process when disconnecting", %{port: port} do
-      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port)
+      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port, [])
       ref = Process.monitor(pid)
       assert :ok == ConnectionProcess.disconnect(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
     end
 
     test "returns :ok when the process is already dead", %{port: port} do
-      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port)
+      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port, [])
       ref = Process.monitor(pid)
       :ok = ConnectionProcess.disconnect(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
@@ -69,7 +69,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
 
     test "close the connection when disconnect", %{port: port} do
-      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port)
+      {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port, [])
       state = :sys.get_state(pid)
 
       tag = make_ref()
@@ -116,12 +116,18 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       {:ok, response_pid} = StreamResponseProcess.start_link(build(:client_stream), false)
 
       {:ok, %{request_ref: request_ref}} =
-        ConnectionProcess.request(pid, "POST", "/pending", [], :stream,
-          stream_response_pid: response_pid
+        ConnectionProcess.request(
+          pid,
+          "POST",
+          "/pending",
+          [],
+          :stream,
+          response_pid,
+          GRPC.Codec.Proto
         )
 
       assert_receive {:telemetry, [:grpc, :client, :transport, :streams], %{active: 1}, _}
-      assert :ok = ConnectionProcess.cancel(pid, request_ref)
+      assert :ok = ConnectionProcess.cancel(pid, request_ref, 5_000)
       assert_receive {:telemetry, [:grpc, :client, :transport, :streams], %{active: 0}, _}
 
       assert :ok = ConnectionProcess.disconnect(pid)
@@ -156,7 +162,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       request: {method, path, headers},
       state: state
     } do
-      request = {:request, method, path, headers, :stream, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
       response = ConnectionProcess.handle_call(request, nil, state)
 
       assert {:reply, {:ok, %{request_ref: request_ref}}, new_state} = response
@@ -176,7 +182,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state: state
     } do
       {:ok, conn} = Mint.HTTP.close(state.conn)
-      request = {:request, method, path, headers, :stream, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
       response = ConnectionProcess.handle_call(request, nil, %{state | conn: conn})
 
       assert {:reply, {:error, error}, new_state} = response
@@ -195,7 +201,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Simulates the server closing the connection before we update the state
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      request = {:request, method, path, headers, :stream, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
       response = ConnectionProcess.handle_call(request, nil, state)
 
       assert {:reply, {:error, error}, new_state, {:continue, :check_connection_status}} =
@@ -214,7 +220,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state: state
     } do
       body = <<1, 2, 3>>
-      request = {:request, method, path, headers, body, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, body, {self(), GRPC.Codec.Proto}}
       response = ConnectionProcess.handle_call(request, nil, state)
 
       assert {:reply, {:ok, %{request_ref: request_ref}}, new_state,
@@ -238,7 +244,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     } do
       {:ok, conn} = Mint.HTTP.close(state.conn)
       body = <<1, 2, 3>>
-      request = {:request, method, path, headers, body, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, body, {self(), GRPC.Codec.Proto}}
       response = ConnectionProcess.handle_call(request, nil, %{state | conn: conn})
 
       assert {:reply, {:error, error}, new_state} = response
@@ -255,7 +261,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state: state
     } do
       body = <<1, 2, 3>>
-      request = {:request, method, path, headers, body, [stream_response_pid: self()]}
+      request = {:request, method, path, headers, body, {self(), GRPC.Codec.Proto}}
 
       # Simulates the server closing the connection before we update the state
       {:ok, _conn} = Mint.HTTP.close(state.conn)
@@ -509,8 +515,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
         stream_response_pid: response_pid
       } do
         assert {:error, %Mint.TransportError{reason: :closed}} =
-                 ConnectionProcess.request(pid, method, path, headers, unquote(body),
-                   stream_response_pid: response_pid
+                 ConnectionProcess.request(
+                   pid,
+                   method,
+                   path,
+                   headers,
+                   unquote(body),
+                   response_pid,
+                   GRPC.Codec.Proto
                  )
 
         assert_connection_down(pid)
@@ -533,7 +545,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
     test "cancel a request", %{process_pid: pid, request_ref: request_ref} do
       assert {:error, %Mint.TransportError{reason: :closed}} =
-               ConnectionProcess.cancel(pid, request_ref)
+               ConnectionProcess.cancel(pid, request_ref, 5_000)
 
       assert_connection_down(pid)
     end
@@ -813,9 +825,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert_receive {:DOWN, ^monitor, :process, ^dead_pid, _reason}
 
       {:ok, %{request_ref: request_ref}} =
-        ConnectionProcess.request(pid, method, path, headers, :stream,
-          stream_response_pid: dead_pid
-        )
+        ConnectionProcess.request(pid, method, path, headers, :stream, dead_pid, GRPC.Codec.Proto)
 
       :ok = ConnectionProcess.stream_request_body(pid, request_ref, :eof)
 
@@ -839,8 +849,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       response_pid = start_unlinked_response_process()
 
       {:ok, %{request_ref: request_ref}} =
-        ConnectionProcess.request(pid, method, path, headers, :stream,
-          stream_response_pid: response_pid
+        ConnectionProcess.request(
+          pid,
+          method,
+          path,
+          headers,
+          :stream,
+          response_pid,
+          GRPC.Codec.Proto
         )
 
       stream = %GRPC.Client.Stream{
@@ -894,8 +910,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       dead_pid = start_unlinked_response_process()
 
       {:ok, %{request_ref: dead_ref}} =
-        ConnectionProcess.request(pid, method, get_feature, headers, :stream,
-          stream_response_pid: dead_pid
+        ConnectionProcess.request(
+          pid,
+          method,
+          get_feature,
+          headers,
+          :stream,
+          dead_pid,
+          GRPC.Codec.Proto
         )
 
       %{stream: stream, pid: live_pid} =
@@ -948,7 +970,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
           "/routeguide.RouteGuide/RecordRoute",
           headers,
           :stream,
-          stream_response_pid: dead_pid
+          dead_pid,
+          GRPC.Codec.Proto
         )
 
       await(fn -> Process.info(dead_pid, :message_queue_len) == {:message_queue_len, 1} end)
@@ -1261,8 +1284,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     {:ok, body, _size} = GRPC.Message.to_data(GRPC.Codec.Proto.encode(point))
 
     {:ok, %{request_ref: ref}} =
-      ConnectionProcess.request(conn_pid, method, path, headers, body,
-        stream_response_pid: response_pid
+      ConnectionProcess.request(
+        conn_pid,
+        method,
+        path,
+        headers,
+        body,
+        response_pid,
+        GRPC.Codec.Proto
       )
 
     %{
@@ -1336,8 +1365,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     {:ok, stream_response_pid} = StreamResponseProcess.start_link(stream, true)
 
     {:ok, %{request_ref: request_ref}} =
-      ConnectionProcess.request(pid, method, path, headers, :stream,
-        stream_response_pid: stream_response_pid
+      ConnectionProcess.request(
+        pid,
+        method,
+        path,
+        headers,
+        :stream,
+        stream_response_pid,
+        GRPC.Codec.Proto
       )
 
     state = :sys.get_state(pid)

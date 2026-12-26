@@ -1,8 +1,6 @@
 defmodule GRPC.Client.HTTPStatus do
   @moduledoc false
 
-  def check(status, headers, codec \\ nil)
-
   def check(200, headers, codec) do
     if Enum.any?(headers, fn
          {"content-type", content_type} -> supported_content_type?(content_type, codec)

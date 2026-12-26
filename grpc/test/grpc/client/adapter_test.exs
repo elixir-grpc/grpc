@@ -51,13 +51,26 @@ defmodule GRPC.Client.AdapterTest do
     test "Mint request and stream_request_body are redacted" do
       pid = dead_pid()
       ref = make_ref()
-      opts = [stream_response_pid: self()]
+      response_pid = self()
 
       assert {:noproc,
               {GenServer, :call,
-               [^pid, {:request, "POST", @path, :redacted, :redacted, ^opts}, 5_000]}} =
+               [
+                 ^pid,
+                 {:request, "POST", @path, :redacted, :redacted,
+                  {^response_pid, GRPC.Codec.Proto}},
+                 5_000
+               ]}} =
                catch_exit(
-                 MintConnectionProcess.request(pid, "POST", @path, @headers, @body, opts)
+                 MintConnectionProcess.request(
+                   pid,
+                   "POST",
+                   @path,
+                   @headers,
+                   @body,
+                   response_pid,
+                   GRPC.Codec.Proto
+                 )
                )
 
       assert {:noproc, {GenServer, :call, [^pid, {:stream_body, ^ref, :redacted}, _]}} =

@@ -53,7 +53,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       %{state | request_stream_queue: queue}
     end
 
-    def put_empty_ref_state(state, ref, response_pid, monitor_ref \\ nil, codec \\ nil) do
+    def put_empty_ref_state(state, ref, response_pid, monitor_ref, codec) do
       put_in(state.requests[ref], %{
         stream_response_pid: response_pid,
         monitor_ref: monitor_ref,

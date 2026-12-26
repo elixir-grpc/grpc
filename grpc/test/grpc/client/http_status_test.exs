@@ -16,7 +16,8 @@ defmodule GRPC.Client.HTTPStatusTest do
           {504, Status.unavailable()},
           {418, Status.unknown()}
         ] do
-      assert {:error, %GRPC.RPCError{status: ^expected}} = HTTPStatus.check(http, [])
+      assert {:error, %GRPC.RPCError{status: ^expected}} =
+               HTTPStatus.check(http, [], GRPC.Codec.Proto)
     end
   end
 end
