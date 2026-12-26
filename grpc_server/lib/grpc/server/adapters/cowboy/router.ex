@@ -6,6 +6,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Router do
   @moduledoc false
   @behaviour :cowboy_middleware
 
+  alias GRPC.Server.Adapters.Cowboy.Handler
   alias GRPC.Server.Router
 
   def compile(routes) do
@@ -51,14 +52,20 @@ defmodule GRPC.Server.Adapters.Cowboy.Router do
          Map.merge(env, %{handler: handler, handler_opts: handler_opts})}
 
       {:error, :notfound, :host} ->
-        {:stop, :cowboy_req.reply(400, req)}
+        {:stop, reply_and_drain(400, req)}
 
       {:error, :badrequest, :path} ->
-        {:stop, :cowboy_req.reply(400, req)}
+        {:stop, reply_and_drain(400, req)}
 
       {:error, :notfound, :path} ->
-        {:stop, :cowboy_req.reply(404, req)}
+        {:stop, reply_and_drain(404, req)}
     end
+  end
+
+  defp reply_and_drain(status, req) do
+    req = :cowboy_req.reply(status, req)
+    Handler.drain_request_body(req, nil)
+    req
   end
 
   def match([], _, _) do
