@@ -289,6 +289,9 @@ defmodule GRPC.Server.Adapters.Cowboy do
           idle_timeout: idle_timeout,
           inactivity_timeout: idle_timeout,
           settings_timeout: idle_timeout,
+          # Keep advertised windows within the flow requested by grpc_stream_h.
+          stream_window_margin_size: 0,
+          connection_window_margin_size: 0,
           stream_handlers: [:grpc_stream_h],
           # The default option is small
           # https://github.com/ninenines/cowboy/issues/1398
