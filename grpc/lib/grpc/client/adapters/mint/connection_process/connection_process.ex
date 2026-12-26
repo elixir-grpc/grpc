@@ -38,7 +38,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     @doc """
     Starts and link connection process
     """
-    def start_link(scheme, host, port, opts \\ []) do
+    def start_link(scheme, host, port, opts) do
       opts = Keyword.put(opts, :parent, self())
       GenServer.start_link(__MODULE__, {scheme, host, port, opts})
     end
@@ -49,12 +49,10 @@ if Code.ensure_loaded?(Mint.HTTP) do
     If the call exits (the connection process is busy past the call timeout, or
     dead), the exit reason has the headers and body replaced with `:redacted`.
 
-    ## Options
-
-      * :stream_response_pid (required) - the process to where send the responses coming from the connection will be sent to be processed
+    Responses are sent to stream_response_pid and checked against the requested codec.
     """
-    def request(pid, method, path, headers, body, opts \\ []) do
-      Adapter.call(pid, {:request, method, path, headers, body, opts})
+    def request(pid, method, path, headers, body, stream_response_pid, codec) do
+      Adapter.call(pid, {:request, method, path, headers, body, {stream_response_pid, codec}})
     end
 
     @doc """
@@ -83,7 +81,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     `timeout` bounds the wait for the connection process to acknowledge the
     cancellation, for callers that are already past a deadline of their own.
     """
-    def cancel(pid, request_ref, timeout \\ 5_000) do
+    def cancel(pid, request_ref, timeout) do
       GenServer.call(pid, {:cancel_request, request_ref}, timeout)
     end
 
@@ -152,19 +150,23 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     def handle_call(
-          {:request, method, path, headers, :stream, opts},
+          {:request, method, path, headers, :stream, {stream_response_pid, codec}},
           _from,
           state
         ) do
       case Mint.HTTP.request(state.conn, method, path, headers, :stream) do
         {:ok, conn, request_ref} ->
-          stream_response_pid = opts[:stream_response_pid]
           monitor_ref = if is_pid(stream_response_pid), do: Process.monitor(stream_response_pid)
 
           new_state =
             state
             |> State.update_conn(conn)
-            |> State.put_empty_ref_state(request_ref, stream_response_pid, monitor_ref)
+            |> State.put_empty_ref_state(
+              request_ref,
+              stream_response_pid,
+              monitor_ref,
+              codec
+            )
 
           emit_streams(new_state)
           {:reply, {:ok, %{request_ref: request_ref}}, new_state}
@@ -176,21 +178,25 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     def handle_call(
-          {:request, method, path, headers, body, opts},
+          {:request, method, path, headers, body, {stream_response_pid, codec}},
           _from,
           state
         ) do
       case Mint.HTTP.request(state.conn, method, path, headers, :stream) do
         {:ok, conn, request_ref} ->
           queue = :queue.in({request_ref, body, nil}, state.request_stream_queue)
-          stream_response_pid = opts[:stream_response_pid]
           monitor_ref = if is_pid(stream_response_pid), do: Process.monitor(stream_response_pid)
 
           new_state =
             state
             |> State.update_conn(conn)
             |> State.update_request_stream_queue(queue)
-            |> State.put_empty_ref_state(request_ref, stream_response_pid, monitor_ref)
+            |> State.put_empty_ref_state(
+              request_ref,
+              stream_response_pid,
+              monitor_ref,
+              codec
+            )
 
           emit_streams(new_state)
 
@@ -414,7 +420,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       if State.empty_headers?(state, request_ref) do
         status = state.requests[request_ref].response.status
 
-        case GRPC.Client.HTTPStatus.check(status, headers) do
+        case GRPC.Client.HTTPStatus.check(status, headers, state.requests[request_ref].codec) do
           :ok ->
             new_state = State.update_response_headers(state, request_ref, headers)
             consume_or_cancel_stream(new_state, request_ref, :headers, headers)

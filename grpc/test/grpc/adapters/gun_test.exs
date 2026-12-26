@@ -402,7 +402,11 @@ defmodule GRPC.Client.Adapters.GunTest do
         open_pending_stream(connected)
 
       monitor_ref = Process.monitor(response_pid)
-      send(response_pid, {:gun_response, self(), stream_ref, :nofin, 200, []})
+
+      send(
+        response_pid,
+        {:gun_response, self(), stream_ref, :nofin, 200, [{"content-type", "application/grpc"}]}
+      )
 
       assert {:error, %GRPC.RPCError{status: status}} = Gun.receive_data(stream, timeout: 0)
       assert status == GRPC.Status.deadline_exceeded()
@@ -465,7 +469,11 @@ defmodule GRPC.Client.Adapters.GunTest do
       send(
         response_pid,
         {:gun_response, self(), make_ref(), :fin, 200,
-         [{"grpc-status", "13"}, {"grpc-message", "remote error"}]}
+         [
+           {"content-type", "application/grpc"},
+           {"grpc-status", "13"},
+           {"grpc-message", "remote error"}
+         ]}
       )
 
       stream = %GRPC.Client.Stream{payload: %{response_pid: response_pid}, server_stream: false}
