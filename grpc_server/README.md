@@ -35,7 +35,7 @@ The package can be installed as:
 ```elixir
 def deps do
   [
-    {:grpc_server, "~> 1.0"},
+    {:grpc_server, "~> 1.2"},
     {:protobuf, "~> 0.14"}, # optional for import wellknown google types
     {:grpc_reflection, "~> 0.2"} # optional enable grpc reflection
   ]
