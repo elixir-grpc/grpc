@@ -222,7 +222,11 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
          deadline
        )
        when is_integer(deadline) do
-    if System.monotonic_time(:millisecond) >= deadline, do: :deadline_exceeded, else: error
+    if System.monotonic_time(:millisecond) >= deadline do
+      :deadline_exceeded
+    else
+      error
+    end
   end
 
   defp deadline_reset_error(error, _deadline), do: error
