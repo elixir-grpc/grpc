@@ -208,8 +208,7 @@ defmodule GRPC.Client.Adapters.MTLSTest do
     end
 
     test "a missing certificate fails the connect", %{port: port, certs: certs} do
-      assert {:error,
-              %Elixir.Mint.TransportError{reason: {:tls_alert, {:certificate_required, _}}}} =
+      assert {:error, %Elixir.Mint.TransportError{reason: reason}} =
                GRPC.Client.Adapters.Mint.ConnectionProcess.start_link(:https, "localhost", port,
                  transport_opts: [
                    timeout: 5_000,
@@ -217,6 +216,14 @@ defmodule GRPC.Client.Adapters.MTLSTest do
                    verify: :verify_peer
                  ]
                )
+
+      # With TLS 1.3 the server can close the socket while Mint sets its buffer,
+      # before Mint reads the alert. Confirm why the server rejected the client.
+      assert_receive {:tls_alert, :server, :certificate_required}, 5_000
+
+      assert match?({:tls_alert, {:certificate_required, _}}, reason) or
+               match?({:options, {:socket_options, [buffer: _], :einval}}, reason),
+             "unexpected Mint transport error: #{inspect(reason)}"
     end
   end
 
