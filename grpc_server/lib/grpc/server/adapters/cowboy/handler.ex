@@ -117,6 +117,10 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     Map.put(HTTP2.server_headers(stream), "content-type", "application/grpc-web+#{codec.name()}")
   end
 
+  defp response_headers(%{access_mode: :grpc, codec: GRPC.Codec.JSON} = stream) do
+    Map.put(HTTP2.server_headers(stream), "content-type", "application/grpc+json")
+  end
+
   defp response_headers(stream), do: HTTP2.server_headers(stream)
 
   defp extract_exception_log_filter_opt(opts) do
