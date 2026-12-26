@@ -535,7 +535,8 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     accepted_encodings =
       case :cowboy_req.header("grpc-accept-encoding", req) do
         s when is_binary(s) ->
-          String.split(s, ",")
+          # grpc-core clients put a space after each comma.
+          s |> String.split(",") |> Enum.map(&String.trim/1)
 
         _ ->
           []
