@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Behavior Changes
+
+  * The optional `:gun` dependency is now `~> 2.8.0` (was `~> 2.7.0`), with cowlib 2.22.0. Gun 2.7 and earlier crash on a DATA frame that cowlib 2.22 reports for a stream that was already reset, and gun 2.8 handles it, so an app on cowlib 2.22 or later needs gun 2.8. Gun 2.8 requires cowlib 2.22.0 or newer. The lock files now use cowboy 2.21.0, the first cowboy that handles the same cowlib 2.22 return value.
+
+### Bug Fixes
+
+  * The Mint adapter no longer leaks a `StreamResponseProcess` when the call to the connection process exits, because the process is gone, dies during the call, or takes longer than the call timeout.
+  * `GRPC.Client.Connection` no longer crashes in `terminate/2` when its pool supervisor is already stopping, as it can be when the node shuts down. `GRPC.Client.Pool.stop_for_address/1` rescued exceptions but not exits, and `Supervisor.stop/2` exits when the supervisor ends with another reason than the one asked for (#672).
+  * The Mint adapter no longer keeps a dead connection after a send finds the socket closed. With Mint 1.12 or later every later call on that connection failed with `UNAVAILABLE` "the connection is closed", with or without `:retry` and the connection pool, until the application connected again. The connection process waited for a `:tcp_closed` message, but Mint now closes the socket when a send fails, and that discards the message.
+
 ## v1.1.0 - 2026-11-13
 
 ### Enhancements

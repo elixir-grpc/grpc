@@ -8,7 +8,7 @@ defmodule GRPC.MixProject do
     [
       app: :grpc,
       version: @version,
-      elixir: "~> 1.15",
+      elixir: "~> 1.17",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
@@ -31,7 +31,7 @@ defmodule GRPC.MixProject do
     [
       # {:grpc_core, path: "../grpc_core"},
       {:grpc_core, "~> 1.1.0"},
-      {:gun, "~> 2.7.0", optional: true},
+      {:gun, "~> 2.8.0", optional: true},
       {:mint, "~> 1.9", optional: true},
       {:castore, "~> 1.0", optional: true},
       {:ex_doc, "~> 0.40", only: [:dev, :docs], runtime: false},

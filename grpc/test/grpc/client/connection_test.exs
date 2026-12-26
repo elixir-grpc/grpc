@@ -57,8 +57,7 @@ defmodule GRPC.Client.ConnectionTest do
       ref: make_ref(),
       ip: "127.0.0.1",
       target: "ipv4:127.0.0.1:50051",
-      adapter: GRPC.Test.ClientAdapter,
-      children_before: supervisor_child_pids()
+      adapter: GRPC.Test.ClientAdapter
     }
   end
 
@@ -85,8 +84,7 @@ defmodule GRPC.Client.ConnectionTest do
   describe "connect/2 - failed finalize" do
     test "terminates a newly started child when no channel can be picked", %{
       ref: ref,
-      adapter: adapter,
-      children_before: children_before
+      adapter: adapter
     } do
       Application.put_env(:grpc, NoPickResolver, self())
       on_exit(fn -> Application.delete_env(:grpc, NoPickResolver) end)
@@ -102,7 +100,7 @@ defmodule GRPC.Client.ConnectionTest do
       monitor_ref = Process.monitor(pid)
       assert_receive {:DOWN, ^monitor_ref, :process, ^pid, _reason}, 500
 
-      assert_no_new_children(children_before)
+      assert_not_supervised([pid])
     end
   end
 
@@ -155,8 +153,7 @@ defmodule GRPC.Client.ConnectionTest do
     test "GenServer process is no longer alive after disconnect", %{
       ref: ref,
       target: target,
-      adapter: adapter,
-      children_before: children_before
+      adapter: adapter
     } do
       {:ok, channel} = Connection.connect(target, adapter: adapter, name: ref)
 
@@ -167,7 +164,7 @@ defmodule GRPC.Client.ConnectionTest do
 
       assert_receive {:DOWN, ^ref_mon, :process, ^pid, _reason}, 500
 
-      assert_no_new_children(children_before)
+      assert_not_supervised([pid])
     end
 
     test "pick_channel returns {:error, :no_connection} after disconnect (persistent_term entry is erased)",
@@ -266,27 +263,29 @@ defmodule GRPC.Client.ConnectionTest do
   describe "resource leaks over repeated connect/disconnect" do
     test "50 binary-heavy cycles leave supervisor memory bounded after garbage collection", %{
       target: target,
-      adapter: adapter,
-      children_before: children_before
+      adapter: adapter
     } do
       supervisor = Process.whereis(GRPC.Client.Supervisor)
       :erlang.garbage_collect(supervisor)
       {:memory, before_memory} = Process.info(supervisor, :memory)
 
-      for cycle <- 1..50 do
-        ref = make_ref()
-        header = {"x-test-data", :binary.copy(<<cycle>>, 100_000)}
+      pids =
+        for cycle <- 1..50 do
+          ref = make_ref()
+          header = {"x-test-data", :binary.copy(<<cycle>>, 100_000)}
 
-        {:ok, channel} =
-          Connection.connect(target, adapter: adapter, name: ref, headers: [header])
+          {:ok, channel} =
+            Connection.connect(target, adapter: adapter, name: ref, headers: [header])
 
-        {:ok, _} = Connection.disconnect(channel)
-      end
+          pid = whereis_name(ref)
+          {:ok, _} = Connection.disconnect(channel)
+          pid
+        end
+
+      assert_not_supervised(pids)
 
       :erlang.garbage_collect(supervisor)
       {:memory, after_memory} = Process.info(supervisor, :memory)
-
-      assert_no_new_children(children_before)
 
       # Residual heap after one GC is typically tens of KB; real header leaks are MBs.
       assert after_memory <= before_memory + 250_000,
@@ -463,10 +462,28 @@ defmodule GRPC.Client.ConnectionTest do
     for {_, pid, _, _} <- DynamicSupervisor.which_children(GRPC.Client.Supervisor), do: pid
   end
 
-  # Children leaked by other tests may exit while this one runs, so only
-  # children this test started are checked, not the global count.
-  defp assert_no_new_children(children_before) do
-    assert supervisor_child_pids() -- children_before == []
+  # Only the children this test started are checked: processes left over by
+  # other tests can start or restart their own children under the same
+  # supervisor at any time. The supervisor can also still list a child for a
+  # moment after the test sees it go down, so this waits for it to catch up.
+  defp assert_not_supervised(pids, timeout \\ 1_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    wait_until_not_supervised(pids, deadline)
+  end
+
+  defp wait_until_not_supervised(pids, deadline) do
+    case Enum.filter(supervisor_child_pids(), &(&1 in pids)) do
+      [] ->
+        :ok
+
+      still_supervised ->
+        if System.monotonic_time(:millisecond) < deadline do
+          Process.sleep(10)
+          wait_until_not_supervised(pids, deadline)
+        else
+          flunk("still supervised: #{inspect(still_supervised)}")
+        end
+    end
   end
 
   defp connection_pt_count do
