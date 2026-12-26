@@ -724,6 +724,20 @@ defmodule GRPC.Integration.ClientInterceptorHeadersTest do
         end)
       end
 
+      test "client streaming returns headers and trailers when requested only at recv",
+           %{adapter: adapter} do
+        with_channel(adapter, [], fn channel ->
+          stream = Stub.record_route(channel)
+          stream = GRPC.Stub.send_request(stream, %Point{}, end_stream: true)
+
+          assert {:ok, %RouteSummary{point_count: 1},
+                  %{
+                    headers: %{"x-test-header" => "from-server"},
+                    trailers: %{"x-test-trailer" => "from-server"}
+                  }} = GRPC.Stub.recv(stream, return_headers: true)
+        end)
+      end
+
       test "bidi: the interceptor reads headers and trailers, the caller keeps its result",
            %{adapter: adapter} do
         with_channel(adapter, [recorder(:one)], fn channel ->

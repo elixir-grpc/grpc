@@ -482,7 +482,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp return_headers_for_request?(%GRPC.Client.Stream{grpc_type: type}, _opts)
-         when type in [:bidirectional_stream, :server_stream] do
+         when type in [:bidirectional_stream, :client_stream, :server_stream] do
       true
     end
 
