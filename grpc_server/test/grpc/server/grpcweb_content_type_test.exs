@@ -4,6 +4,8 @@ defmodule GRPC.Server.GrpcWebContentTypeTest do
   defmodule HelloServer do
     use GRPC.Server, service: Helloworld.Greeter.Service
 
+    def say_hello(%{"name" => name}, stream), do: say_hello(%{name: name}, stream)
+
     def say_hello(%{name: "fail"}, _stream) do
       raise GRPC.RPCError, status: :invalid_argument, message: "bad name"
     end
@@ -38,9 +40,25 @@ defmodule GRPC.Server.GrpcWebContentTypeTest do
     assert headers["content-type"] == "application/grpc+proto"
   end
 
+  test "native gRPC JSON replies keep the gRPC content type", %{port: port} do
+    {headers, body} = post_frame(port, :http2, "application/grpc+json", ~s({"name":"native"}))
+    assert <<0, size::32, json::binary-size(size)>> = body
+    assert %{"message" => "Hello, native"} = Jason.decode!(json)
+    assert headers["content-type"] == "application/grpc+json"
+  end
+
+  test "gRPC-Web JSON replies keep the gRPC-Web content type", %{port: port} do
+    {headers, _body} = post_frame(port, :http, "application/grpc-web+json", ~s({"name":"web"}))
+    assert headers["content-type"] == "application/grpc-web+json"
+  end
+
   defp post(port, protocol, content_type, name) do
     proto = Protobuf.encode(%Helloworld.HelloRequest{name: name})
-    body = <<0, byte_size(proto)::32, proto::binary>>
+    post_frame(port, protocol, content_type, proto)
+  end
+
+  defp post_frame(port, protocol, content_type, payload) do
+    body = <<0, byte_size(payload)::32, payload::binary>>
 
     {:ok, conn} = :gun.open(~c"localhost", port, %{protocols: [protocol]})
     on_exit(fn -> :gun.close(conn) end)

@@ -74,7 +74,9 @@ defmodule GRPC.Server.TranscodeBindingsContentTypeTest do
         run_server(TranscodeServer, fn port ->
           {:ok, conn} = open(port, unquote(protocol))
           ref = :gun.get(conn, "/v1/messages/alice", [{"content-type", "application/json"}])
-          assert {:ok, _status, body} = response(conn, ref)
+          assert {:response, :nofin, 200, headers} = :gun.await(conn, ref, 2_000)
+          assert {"content-type", "application/json"} in headers
+          assert {:ok, body} = :gun.await_body(conn, ref, 2_000)
 
           assert names_seen() == ["alice"]
           assert %{"name" => "alice"} = Jason.decode!(body)
