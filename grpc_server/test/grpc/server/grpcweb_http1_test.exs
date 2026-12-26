@@ -40,7 +40,16 @@ defmodule GRPC.Server.GrpcWebHttp1Test do
 
     assert {:response, :nofin, 200, _headers} = :gun.await(conn, ref, 3_000)
     assert {:ok, reply} = :gun.await_body(conn, ref, 3_000)
-    assert reply =~ "Hello, web"
     :gun.close(conn)
+
+    assert <<0, len::32, message::binary-size(len), 0x80, size::32, trailers::binary-size(size)>> =
+             reply
+
+    assert message =~ "Hello, web"
+
+    assert trailers in [
+             "grpc-message: \r\ngrpc-status: 0\r\n",
+             "grpc-status: 0\r\ngrpc-message: \r\n"
+           ]
   end
 end
