@@ -392,10 +392,6 @@ if Code.ensure_loaded?(Mint.HTTP) do
       state
     end
 
-    defp process_response({:status, request_ref, 200}, state) do
-      State.update_response_status(state, request_ref, 200)
-    end
-
     # An informational status fails the call, so the request ends here. A server could
     # otherwise repeat it, each one an error item that restarts the receive timeout.
     defp process_response({:status, request_ref, status}, state) when status < 200 do
@@ -406,19 +402,22 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp process_response({:status, request_ref, status}, state) do
-      state
-      |> State.update_response_status(request_ref, status)
-      |> consume_or_cancel_stream(
-        request_ref,
-        :error,
-        status_error(status)
-      )
+      State.update_response_status(state, request_ref, status)
     end
 
     defp process_response({:headers, request_ref, headers}, state) do
       if State.empty_headers?(state, request_ref) do
-        new_state = State.update_response_headers(state, request_ref, headers)
-        consume_or_cancel_stream(new_state, request_ref, :headers, headers)
+        status = state.requests[request_ref].response.status
+
+        case GRPC.Client.HTTPStatus.check(status, headers) do
+          :ok ->
+            new_state = State.update_response_headers(state, request_ref, headers)
+            consume_or_cancel_stream(new_state, request_ref, :headers, headers)
+
+          {:error, error} ->
+            end_stream_response(State.stream_response_pid(state, request_ref), error)
+            cancel_refused_stream(state, request_ref)
+        end
       else
         consume_or_cancel_stream(state, request_ref, :trailers, headers)
       end
