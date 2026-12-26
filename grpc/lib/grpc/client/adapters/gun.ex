@@ -372,7 +372,7 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp handle_streaming_nofin_response(stream, headers, opts, deadline) do
-      response = response_stream(:nofin, stream, opts, deadline)
+      response = response_stream(stream, headers, opts, deadline)
 
       if opts[:return_headers] do
         {:ok, response, %{headers: headers}}
@@ -601,12 +601,12 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp response_stream(
-           :nofin,
            %{
              response_mod: res_mod,
              codec: codec,
              payload: payload
            } = stream,
+           headers,
            opts,
            deadline
          ) do
@@ -618,6 +618,7 @@ if Code.ensure_loaded?(:gun) do
         need_more: true,
         opts: opts,
         response_mod: res_mod,
+        compressor: get_compressor(headers, stream.accepted_compressors),
         codec: codec,
         deadline: deadline
       }
@@ -674,10 +675,9 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp read_stream(
-           %{buffer: buffer, need_more: false, response_mod: res_mod, codec: codec, opts: opts} =
-             stream
+           %{need_more: false, response_mod: res_mod, codec: codec, opts: opts} = stream
          ) do
-      case get_message(buffer) do
+      case get_message(stream) do
         {:error, _} = error ->
           # The rest of the message is not read: reset the stream.
           cancel(stream.stream)
@@ -704,9 +704,12 @@ if Code.ensure_loaded?(:gun) do
     # A message over `:max_message_length` ends the stream with an error item.
     # The prefix is checked here, as newer `GRPC.Message.get_message/1` does, and
     # that function raises for it.
-    defp get_message(buffer) do
-      with :ok <- GRPC.Client.MessageLimit.check_prefix(buffer) do
-        GRPC.Message.get_message(buffer)
+    # Only a complete compressed frame can be passed to `from_data/2` for decompression.
+    defp get_message(%{buffer: buffer} = stream) do
+      with :ok <- GRPC.Client.MessageLimit.check_prefix(buffer),
+           {{1, _}, _} <- GRPC.Message.get_message(buffer),
+           {:ok, message, rest} <- GRPC.Message.from_data(stream, buffer) do
+        {{1, message}, rest}
       end
     rescue
       error in GRPC.RPCError -> {:error, error}
