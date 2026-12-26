@@ -9,6 +9,7 @@
 
 ### Bug Fixes
 
+  * A unary or client-streaming call now fails with `INTERNAL` when the server sends more than one reply message, and the request is cancelled. Before, both adapters read every message into memory, whatever `:max_message_length` was, and returned the first.
   * The Mint adapter no longer leaks a `StreamResponseProcess` when the call to the connection process exits, because the process is gone, dies during the call, or takes longer than the call timeout.
   * `GRPC.Client.Connection` no longer crashes in `terminate/2` when its pool supervisor is already stopping, as it can be when the node shuts down. `GRPC.Client.Pool.stop_for_address/1` rescued exceptions but not exits, and `Supervisor.stop/2` exits when the supervisor ends with another reason than the one asked for (#672).
   * The Mint adapter no longer keeps a dead connection after a send finds the socket closed. With Mint 1.12 or later every later call on that connection failed with `UNAVAILABLE` "the connection is closed", with or without `:retry` and the connection pool, until the application connected again. The connection process waited for a `:tcp_closed` message, but Mint now closes the socket when a send fails, and that discards the message.

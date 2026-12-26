@@ -112,7 +112,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       done: false,
       from: nil,
       compressor: nil,
-      failed: false
+      failed: false,
+      frames: unary_frames(stream)
     }
 
     {:ok, state}
@@ -123,43 +124,16 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {:noreply, put_in(state[:from], from), {:continue, :produce_response}}
   end
 
-  # After a message over the size limit the rest of the body can't be framed
+  # After a refused reply the rest of the body can't be framed
   # any more, so it is dropped, and the connection process is told to cancel again.
   def handle_call({:consume_response, {:data, _data}}, _from, %{failed: true} = state) do
     {:reply, :cancel, state, {:continue, :produce_response}}
   end
 
   def handle_call({:consume_response, {:data, data}}, _from, state) do
-    %{
-      buffer: buffer,
-      grpc_stream: %{response_mod: res_mod, codec: codec},
-      responses: responses
-    } = state
-
-    # Concatenate once and fully drain all complete gRPC messages from the
-    # combined buffer in a single pass, avoiding repeated allocation and
-    # preventing consumers from blocking when multiple messages arrive in
-    # the same HTTP/2 data frame.
-    combined = buffer <> data
-
-    case drain_buffer(combined, state.compressor, codec, res_mod, responses) do
-      {new_buffer, new_responses} ->
-        new_state = %{state | buffer: new_buffer, responses: new_responses}
-        {:reply, :ok, new_state, {:continue, :produce_response}}
-
-      # The error ends the stream, and the reply `:cancel` asks the connection
-      # process to reset the request, so no more of the message is sent. It then
-      # sends nothing else for this request, so `done` is set here.
-      {:error, error, new_responses} ->
-        new_state = %{
-          state
-          | buffer: <<>>,
-            responses: :queue.in({:error, error}, new_responses),
-            failed: true,
-            done: true
-        }
-
-        {:reply, :cancel, new_state, {:continue, :produce_response}}
+    case scan_frames(state.frames, data) do
+      {:ok, frames} -> consume_data(data, %{state | frames: frames})
+      {:error, error} -> refuse_reply(error, state.responses, state)
     end
   end
 
@@ -208,6 +182,52 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   def handle_call({:consume_response, :done}, _from, state) do
     {:reply, :ok, %{state | done: true}, {:continue, :produce_response}}
+  end
+
+  defp unary_frames(%{grpc_type: type}) when type in [:unary, :client_stream],
+    do: GRPC.Client.UnaryBody.new()
+
+  defp unary_frames(_stream), do: nil
+
+  defp scan_frames(nil = _streaming, _data), do: {:ok, nil}
+  defp scan_frames(frames, data), do: GRPC.Client.UnaryBody.scan(frames, data)
+
+  defp consume_data(data, state) do
+    %{
+      buffer: buffer,
+      grpc_stream: %{response_mod: res_mod, codec: codec},
+      responses: responses
+    } = state
+
+    # Concatenate once and fully drain all complete gRPC messages from the
+    # combined buffer in a single pass, avoiding repeated allocation and
+    # preventing consumers from blocking when multiple messages arrive in
+    # the same HTTP/2 data frame.
+    combined = buffer <> data
+
+    case drain_buffer(combined, state.compressor, codec, res_mod, responses) do
+      {new_buffer, new_responses} ->
+        new_state = %{state | buffer: new_buffer, responses: new_responses}
+        {:reply, :ok, new_state, {:continue, :produce_response}}
+
+      {:error, error, new_responses} ->
+        refuse_reply(error, new_responses, state)
+    end
+  end
+
+  # The error ends the stream, and the reply `:cancel` asks the connection
+  # process to reset the request, so no more of the reply is sent. It then
+  # sends nothing else for this request, so `done` is set here.
+  defp refuse_reply(error, responses, state) do
+    new_state = %{
+      state
+      | buffer: <<>>,
+        responses: :queue.in({:error, error}, responses),
+        failed: true,
+        done: true
+    }
+
+    {:reply, :cancel, new_state, {:continue, :produce_response}}
   end
 
   @impl true

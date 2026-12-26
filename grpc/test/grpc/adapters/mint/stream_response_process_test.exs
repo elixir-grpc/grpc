@@ -9,7 +9,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       buffer: "",
       done: false,
       from: nil,
-      grpc_stream: build(:client_stream),
+      grpc_stream: build(:client_stream, grpc_type: :server_stream),
+      frames: nil,
       responses: :queue.new(),
       compressor: nil,
       send_headers_or_trailers: false
@@ -305,7 +306,9 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
     end
 
     test "the caller gets the reply, not a late error" do
-      {:ok, pid} = StreamResponseProcess.start_link(build(:client_stream), true)
+      {:ok, pid} =
+        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
+
       StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
       StreamResponseProcess.done(pid)
       assert :ok == StreamResponseProcess.consume(pid, :error, "late")
@@ -376,7 +379,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
   describe "build_stream/1" do
     setup do
-      {:ok, pid} = StreamResponseProcess.start_link(build(:client_stream), true)
+      {:ok, pid} =
+        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
 
       %{pid: pid}
     end
@@ -476,7 +480,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
   describe "build_stream/3 - deadline" do
     setup do
-      {:ok, pid} = StreamResponseProcess.start_link(build(:client_stream), true)
+      {:ok, pid} =
+        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
 
       %{pid: pid}
     end

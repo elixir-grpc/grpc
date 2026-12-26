@@ -396,13 +396,22 @@ if Code.ensure_loaded?(Mint.HTTP) do
       State.update_response_status(state, request_ref, 200)
     end
 
+    # An informational status fails the call, so the request ends here. A server could
+    # otherwise repeat it, each one an error item that restarts the receive timeout.
+    defp process_response({:status, request_ref, status}, state) when status < 200 do
+      pid = State.stream_response_pid(state, request_ref)
+      StreamResponseProcess.consume(pid, :error, status_error(status))
+      StreamResponseProcess.done(pid)
+      cancel_refused_stream(state, request_ref)
+    end
+
     defp process_response({:status, request_ref, status}, state) do
       state
       |> State.update_response_status(request_ref, status)
       |> consume_or_cancel_stream(
         request_ref,
         :error,
-        GRPC.RPCError.exception(GRPC.Status.internal(), "status got is #{status} instead of 200")
+        status_error(status)
       )
     end
 
@@ -435,6 +444,10 @@ if Code.ensure_loaded?(Mint.HTTP) do
       drop_request(state, request_ref)
     end
 
+    defp status_error(status) do
+      GRPC.RPCError.exception(GRPC.Status.internal(), "status got is #{status} instead of 200")
+    end
+
     defp consume_or_cancel_stream(state, request_ref, type, data) do
       pid = State.stream_response_pid(state, request_ref)
 
@@ -445,8 +458,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       end
     end
 
-    # The response process refused the response (a message over
-    # `:max_message_length`) and has queued the error. Reset the request so the
+    # The response process refused the response and has queued the error. Reset the request so the
     # server stops sending, and ignore what is already in flight.
     defp cancel_refused_stream(state, request_ref) do
       state = drop_request(state, request_ref)

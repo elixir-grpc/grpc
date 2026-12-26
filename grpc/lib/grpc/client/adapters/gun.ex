@@ -535,17 +535,18 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp recv_body(stream, stream_payload, deadline) do
-      recv_body(stream, stream_payload, [], 0, deadline)
+      recv_body(stream, stream_payload, [], 0, GRPC.Client.UnaryBody.new(), deadline)
     end
 
-    defp recv_body(stream, stream_payload, acc, size, deadline) do
+    defp recv_body(stream, stream_payload, acc, size, frames, deadline) do
       case recv_data_or_trailers(stream_payload, deadline) do
         {:data, data} ->
           acc = [acc, data]
           new_size = size + byte_size(data)
 
-          with :ok <- check_body_prefix(stream, acc, size, new_size) do
-            recv_body(stream, stream_payload, acc, new_size, deadline)
+          with :ok <- check_body_prefix(stream, acc, size, new_size),
+               {:ok, frames} <- check_single_message(stream, frames, data, new_size) do
+            recv_body(stream, stream_payload, acc, new_size, frames, deadline)
           end
 
         {:trailers, trailers} ->
@@ -579,6 +580,25 @@ if Code.ensure_loaded?(:gun) do
     end
 
     defp check_body_prefix(_stream, _acc, _size, _new_size), do: :ok
+
+    defp check_single_message(%{codec: codec} = stream, frames, data, size) do
+      result =
+        cond do
+          not function_exported?(codec, :unpack_from_channel, 1) ->
+            GRPC.Client.UnaryBody.scan(frames, data)
+
+          size <= GRPC.Client.UnaryBody.max_packed_size() ->
+            {:ok, frames}
+
+          true ->
+            {:error, GRPC.Client.UnaryBody.error()}
+        end
+
+      with {:error, _} <- result do
+        cancel(stream)
+        result
+      end
+    end
 
     defp response_stream(
            :nofin,
