@@ -17,7 +17,7 @@ Add `grpc_core` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:grpc_core, "~> 1.0.5"}
+    {:grpc_core, "~> 1.2"}
   ]
 end
 ```
@@ -26,8 +26,8 @@ end
 
 Most users shouldn't depend on `grpc_core` directly. Instead, use:
 
-- `{:grpc, "~> 1.0.5"}` for client-only applications
-- `{:grpc_server, "~> 1.0.5"}` for server-only applications  
+- `{:grpc, "~> 1.2"}` for client-only applications
+- `{:grpc_server, "~> 1.2"}` for server-only applications  
 
 ## Documentation
 

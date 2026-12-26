@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v1.2.0 - 2026-12-26
+
+### Behavior Changes
+
+  * Elixir 1.17 or later is now required. The package declared `~> 1.15`, and CI tests 1.17 and later (#664).
+
+### Enhancements
+
+  * `googleapis` 0.2 is now accepted as well as 0.1 (#664).
+
 ## v1.1.0 - 2026-11-13
 
 ### Behavior Changes

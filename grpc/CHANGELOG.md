@@ -2,21 +2,28 @@
 
 ## Unreleased
 
+## v1.2.0 - 2026-12-26
+
 ### Behavior Changes
 
+  * Elixir 1.17 or later is now required. The package declared `~> 1.15`, and CI tests 1.17 and later (#664).
   * With the Gun adapter, a server stream that the caller stops reading early, as with `Enum.take/2`, is now cancelled. Before, the call stayed open and the rest of the reply stayed queued until the connection closed. A second read of the same stream no longer continues it (#659).
-
   * The Gun adapter fails a call with `UNAVAILABLE` at once while Gun reconnects after a dropped connection. Before, Gun queued the call until it reconnected or the deadline passed, so the call returned `DEADLINE_EXCEEDED`, and Gun could still send it after the caller had given up (#662). Gun's first reconnect attempt, after a drop or a failed connect, now waits about 100 ms instead of about 1 s, and the backoff after it is as before.
   * `GRPC.Stub.recv/2` without `:timeout` now waits without limit on a streaming call. It gave up after 10 seconds. Unary calls keep the 10 second default.
-
   * The optional `:gun` dependency is now `~> 2.8.0` (was `~> 2.7.0`), with cowlib 2.22.0. Gun 2.7 and earlier crash on a DATA frame that cowlib 2.22 reports for a stream that was already reset, and gun 2.8 handles it, so an app on cowlib 2.22 or later needs gun 2.8. Gun 2.8 requires cowlib 2.22.0 or newer. The lock files now use cowboy 2.21.0, the first cowboy that handles the same cowlib 2.22 return value.
+  * The Mint adapter's `connect` now waits for the server's first HTTP/2 SETTINGS frame, and fails if it does not arrive. The default connect timeout, `timeout` in `:transport_opts`, is now 20 seconds (was `:infinity`). The `:connected` telemetry event is emitted once the frame has arrived (#668).
 
 ### Bug Fixes
 
-  * A unary or client-streaming call now fails with `INTERNAL` when the server sends more than one reply message, and the request is cancelled. Before, both adapters read every message into memory, whatever `:max_message_length` was, and returned the first.
+  * A unary or client-streaming call now fails with `INTERNAL` when the server sends more than one reply message, and the request is cancelled. Before, both adapters read every message into memory, whatever `:max_message_length` was, and returned the first. (GHSA-56gh-prj9-g47c)
   * The Mint adapter no longer leaks a `StreamResponseProcess` when the call to the connection process exits, because the process is gone, dies during the call, or takes longer than the call timeout.
   * `GRPC.Client.Connection` no longer crashes in `terminate/2` when its pool supervisor is already stopping, as it can be when the node shuts down. `GRPC.Client.Pool.stop_for_address/1` rescued exceptions but not exits, and `Supervisor.stop/2` exits when the supervisor ends with another reason than the one asked for (#672).
   * The Mint adapter no longer keeps a dead connection after a send finds the socket closed. With Mint 1.12 or later every later call on that connection failed with `UNAVAILABLE` "the connection is closed", with or without `:retry` and the connection pool, until the application connected again. The connection process waited for a `:tcp_closed` message, but Mint now closes the socket when a send fails, and that discards the message.
+  * The Mint adapter closes the old socket when a GOAWAY makes it connect again. The socket stayed open before (#674).
+  * With the connection pool, calls on the channel from `GRPC.Client.Connection.get_channel/1` for a named connection no longer all fail with `UNAVAILABLE` (#657).
+  * The `round_robin` load balancer keeps its position when addresses are resolved again. It went back to the first channel each time, so a client with few calls sent most of them to one backend (#654).
+  * The Gun adapter no longer cancels a stream Gun has already dropped, which logged "The stream cannot be found." at debug level after every successful call (#658).
+  * A project that uses the Mint adapter without `:gun` no longer gets undefined `:gun` warnings when it compiles (#663).
 
 ## v1.1.0 - 2026-11-13
 
