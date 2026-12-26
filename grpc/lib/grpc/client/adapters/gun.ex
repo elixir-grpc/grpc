@@ -438,28 +438,9 @@ if Code.ensure_loaded?(:gun) do
 
     defp await(response_pid, deadline) do
       case GRPC.Client.Adapters.Gun.StreamResponseProcess.await(response_pid, deadline) do
-        {:response, :fin, status, headers} ->
-          if status == 200 do
-            headers = GRPC.Transport.HTTP2.decode_headers(headers)
-            {:response, headers, :fin}
-          else
-            {:error,
-             GRPC.RPCError.exception(
-               GRPC.Status.internal(),
-               "status got is #{status} instead of 200"
-             )}
-          end
-
-        {:response, :nofin, status, headers} ->
-          if status == 200 do
-            headers = GRPC.Transport.HTTP2.decode_headers(headers)
-            {:response, headers, :nofin}
-          else
-            {:error,
-             GRPC.RPCError.exception(
-               GRPC.Status.internal(),
-               "status got is #{status} instead of 200"
-             )}
+        {:response, fin, status, headers} ->
+          with :ok <- GRPC.Client.HTTPStatus.check(status, headers) do
+            {:response, GRPC.Transport.HTTP2.decode_headers(headers), fin}
           end
 
         {:data, :fin, data} ->
