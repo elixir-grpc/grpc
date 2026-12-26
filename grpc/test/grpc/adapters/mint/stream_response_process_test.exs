@@ -377,6 +377,32 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
     end
   end
 
+  test_with_params(
+    "rejects a compressed reply when grpc-encoding is absent or identity",
+    fn headers ->
+      reply = build(:hello_reply_rpc)
+      message = Protobuf.encode(reply)
+
+      assert [ok: ^reply] = unary_response(headers, 0, message)
+      assert [error: %GRPC.RPCError{status: 13}] = unary_response(headers, 1, message)
+    end,
+    do: [{[]}, {[{"grpc-encoding", "identity"}]}]
+  )
+
+  defp unary_response(headers, flag, message) do
+    stream = build(:client_stream, accepted_compressors: [])
+    {:ok, pid} = StreamResponseProcess.start_link(stream, false)
+    StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"} | headers])
+    frame = <<flag, byte_size(message)::32, message::binary>>
+
+    if StreamResponseProcess.consume(pid, :data, frame) == :ok do
+      StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
+      StreamResponseProcess.done(pid)
+    end
+
+    pid |> StreamResponseProcess.build_stream() |> Enum.to_list()
+  end
+
   describe "build_stream/1" do
     setup do
       {:ok, pid} =

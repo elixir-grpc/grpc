@@ -90,8 +90,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   @doc """
   Consume an incoming data or trailers/headers.
 
-  Returns `:ok`, `:cancel` when the request should be reset because the
-  response is over the message size limit, or `{:error, reason}` when the stream
+  Returns `:ok`, `:cancel` when the response is malformed or exceeds the
+  message size limit, or `{:error, reason}` when the stream
   response process is no longer alive (e.g. the caller gave up on the request).
   """
   def consume(pid, type, data) when type in @accepted_types do
@@ -257,15 +257,20 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   # each decoded response into `responses_queue`. Recursion terminates when
   # `GRPC.Message.get_message/2` can no longer extract a full message from the
   # remaining bytes, at which point the leftover buffer and the populated queue
-  # are returned as `{remaining_buffer, updated_queue}`. A message over the size
-  # limit ends the pass with `{:error, error, updated_queue}`.
+  # are returned as `{remaining_buffer, updated_queue}`. A refused message
+  # ends the pass with `{:error, error, updated_queue}`.
   defp drain_buffer(buffer, compressor, codec, res_mod, responses_queue) do
     case get_message(buffer, compressor) do
       {:error, error} ->
         {:error, error, responses_queue}
 
+      {{1, _message}, _rest} when is_nil(compressor) ->
+        error =
+          GRPC.RPCError.exception(:internal, "Compressed reply without a matching grpc-encoding")
+
+        {:error, error, responses_queue}
+
       {{_, message}, rest} ->
-        # TODO: add code here to handle compressor headers
         response = codec.decode(message, res_mod)
 
         drain_buffer(
