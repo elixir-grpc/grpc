@@ -13,6 +13,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       frames: nil,
       responses: :queue.new(),
       compressor: nil,
+      deadline: nil,
       send_headers_or_trailers: false
     }
 
@@ -307,14 +308,19 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
     test "the caller gets the reply, not a late error" do
       {:ok, pid} =
-        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
+        StreamResponseProcess.start_link(
+          build(:client_stream, grpc_type: :server_stream),
+          true,
+          nil
+        )
 
       StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
       StreamResponseProcess.done(pid)
       assert :ok == StreamResponseProcess.consume(pid, :error, "late")
       StreamResponseProcess.done(pid)
 
-      assert [{:trailers, _}] = pid |> StreamResponseProcess.build_stream(true) |> Enum.to_list()
+      assert [{:trailers, _}] =
+               pid |> StreamResponseProcess.build_stream(true, :infinity) |> Enum.to_list()
     end
   end
 
@@ -391,7 +397,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
   defp unary_response(headers, flag, message) do
     stream = build(:client_stream, accepted_compressors: [])
-    {:ok, pid} = StreamResponseProcess.start_link(stream, false)
+    {:ok, pid} = StreamResponseProcess.start_link(stream, false, nil)
     StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"} | headers])
     frame = <<flag, byte_size(message)::32, message::binary>>
 
@@ -400,25 +406,29 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       StreamResponseProcess.done(pid)
     end
 
-    pid |> StreamResponseProcess.build_stream() |> Enum.to_list()
+    pid |> StreamResponseProcess.build_stream(true, :infinity) |> Enum.to_list()
   end
 
-  describe "build_stream/1" do
+  describe "build_stream/3" do
     setup do
       {:ok, pid} =
-        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
+        StreamResponseProcess.start_link(
+          build(:client_stream, grpc_type: :server_stream),
+          true,
+          nil
+        )
 
       %{pid: pid}
     end
 
     test "ends stream when done message is passed", %{pid: pid} do
-      stream = StreamResponseProcess.build_stream(pid)
+      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
       StreamResponseProcess.done(pid)
       assert Enum.to_list(stream) == []
     end
 
     test "emits error tuple on stream when error is given to consume", %{pid: pid} do
-      stream = StreamResponseProcess.build_stream(pid)
+      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
       StreamResponseProcess.consume(pid, :error, "an error")
       StreamResponseProcess.done(pid)
       assert [error] = Enum.to_list(stream)
@@ -427,7 +437,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
     test "emits an ok tuple with data", %{pid: pid} do
       data_to_consume = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      stream = StreamResponseProcess.build_stream(pid)
+      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
       StreamResponseProcess.consume(pid, :data, data_to_consume)
       StreamResponseProcess.done(pid)
       assert [data] = Enum.to_list(stream)
@@ -441,7 +451,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       bye_luis =
         <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
 
-      stream = StreamResponseProcess.build_stream(pid)
+      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
       StreamResponseProcess.consume(pid, :data, hello_luis)
       StreamResponseProcess.consume(pid, :data, bye_luis)
       StreamResponseProcess.done(pid)
@@ -461,7 +471,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       bye_luis = <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
       combined = hello_luis <> bye_luis
 
-      stream = StreamResponseProcess.build_stream(pid)
+      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
 
       # A single consume call carrying both messages — previously only the
       # first would have been decoded, causing the second to block.
@@ -486,7 +496,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
           {"server", "Cowboy"}
         ]
 
-        stream = StreamResponseProcess.build_stream(pid)
+        stream = StreamResponseProcess.build_stream(pid, true, :infinity)
         StreamResponseProcess.consume(pid, type, headers)
         StreamResponseProcess.done(pid)
         assert [{response_type, response_headers}] = Enum.to_list(stream)
@@ -507,7 +517,11 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
   describe "build_stream/3 - deadline" do
     setup do
       {:ok, pid} =
-        StreamResponseProcess.start_link(build(:client_stream, grpc_type: :server_stream), true)
+        StreamResponseProcess.start_link(
+          build(:client_stream, grpc_type: :server_stream),
+          true,
+          nil
+        )
 
       %{pid: pid}
     end

@@ -113,7 +113,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
                       %{max_concurrent_streams: :unknown}},
                      1_000
 
-      {:ok, response_pid} = StreamResponseProcess.start_link(build(:client_stream), false)
+      {:ok, response_pid} = StreamResponseProcess.start_link(build(:client_stream), false, nil)
 
       {:ok, %{request_ref: request_ref}} =
         ConnectionProcess.request(pid, "POST", "/pending", [], :stream,
@@ -1246,7 +1246,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
   end
 
   defp start_unlinked_response_process do
-    {:ok, response_pid} = StreamResponseProcess.start_link(build(:client_stream), true)
+    {:ok, response_pid} = StreamResponseProcess.start_link(build(:client_stream), true, nil)
     Process.unlink(response_pid)
     response_pid
   end
@@ -1256,7 +1256,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
   # the process that produces it.
   defp start_feature_request(conn_pid, method, path, headers) do
     stream = build(:client_stream, response_mod: Routeguide.Feature)
-    {:ok, response_pid} = StreamResponseProcess.start_link(stream, false)
+    {:ok, response_pid} = StreamResponseProcess.start_link(stream, false, nil)
     point = %Routeguide.Point{latitude: 1, longitude: 2}
     {:ok, body, _size} = GRPC.Message.to_data(GRPC.Codec.Proto.encode(point))
 
@@ -1333,7 +1333,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     # GenServer.call the stream response pid while this setup is blocked in
     # :sys.get_state/1, which deadlocks the test process.
     stream = build(:client_stream)
-    {:ok, stream_response_pid} = StreamResponseProcess.start_link(stream, true)
+    {:ok, stream_response_pid} = StreamResponseProcess.start_link(stream, true, nil)
 
     {:ok, %{request_ref: request_ref}} =
       ConnectionProcess.request(pid, method, path, headers, :stream,
@@ -1351,7 +1351,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
   defp valid_stream_response(%{request_ref: request_ref, state: state} = ctx) do
     stream = build(:client_stream)
-    {:ok, pid} = StreamResponseProcess.start_link(stream, true)
+    {:ok, pid} = StreamResponseProcess.start_link(stream, true, nil)
     state = update_stream_response_process_to_test_pid(state, request_ref, pid)
     Map.merge(ctx, %{state: state, stream_response_pid: pid})
   end

@@ -25,7 +25,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   alias GRPC.Client.Adapter
 
-  def start_link(stream, send_headers_or_trailers?, deadline \\ nil) do
+  def start_link(stream, send_headers_or_trailers?, deadline) do
     GenServer.start_link(__MODULE__, {stream, send_headers_or_trailers?, deadline})
   end
 
@@ -40,10 +40,9 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   without cleaning up, for instance) would otherwise block the caller forever.
   `{:deadline, at}` bounds the whole stream, where `at` is a
   `System.monotonic_time(:millisecond)` timestamp.
-  Defaults to `:infinity` to keep the previous behaviour for callers that do not
-  ask for a deadline.
+  Pass `:infinity` to wait indefinitely.
   """
-  def build_stream(pid, produce_trailers? \\ true, timeout \\ :infinity) do
+  def build_stream(pid, produce_trailers?, timeout) do
     Stream.unfold(pid, fn
       :halt ->
         nil
@@ -197,7 +196,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         _from,
         %{responses: responses} = state
       ) do
-    error = {:error, deadline_reset_error(error, state[:deadline])}
+    error = {:error, deadline_reset_error(error, state.deadline)}
     state = Map.put(state, :grpc_status, :failed)
 
     {:reply, :ok, %{state | responses: :queue.in(error, responses)},

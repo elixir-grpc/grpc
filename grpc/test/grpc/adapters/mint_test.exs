@@ -172,7 +172,11 @@ defmodule GRPC.Client.Adapters.MintTest do
   describe "handle_errors_receive_data/2" do
     setup do
       {:ok, stream_response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       %{stream_response_pid: stream_response_pid}
     end
@@ -250,7 +254,11 @@ defmodule GRPC.Client.Adapters.MintTest do
       error = GRPC.RPCError.exception(GRPC.Status.internal(), "remote error")
 
       {:ok, response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       :ok = GRPC.Client.Adapters.Mint.StreamResponseProcess.consume(response_pid, :error, error)
       :ok = GRPC.Client.Adapters.Mint.StreamResponseProcess.done(response_pid)
@@ -278,7 +286,11 @@ defmodule GRPC.Client.Adapters.MintTest do
       error = GRPC.RPCError.exception(GRPC.Status.unavailable(), "the connection is closed")
 
       {:ok, response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       :ok =
         GRPC.Client.Adapters.Mint.StreamResponseProcess.consume(response_pid, :error, error)
@@ -368,7 +380,7 @@ defmodule GRPC.Client.Adapters.MintTest do
 
   defp receive_reply(events, type \\ :unary) do
     stream = build(:client_stream, grpc_type: type)
-    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, type == :server_stream)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, type == :server_stream, nil)
 
     for {type, data} <- events do
       :ok = Mint.StreamResponseProcess.consume(pid, type, data)
@@ -391,7 +403,11 @@ defmodule GRPC.Client.Adapters.MintTest do
       }
 
       {:ok, response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       :ok = GRPC.Client.Adapters.Mint.StreamResponseProcess.consume(response_pid, :error, error)
       :ok = GRPC.Client.Adapters.Mint.StreamResponseProcess.done(response_pid)
@@ -425,7 +441,11 @@ defmodule GRPC.Client.Adapters.MintTest do
 
     setup do
       {:ok, stream_response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       stream =
         build(:client_stream,
@@ -494,7 +514,11 @@ defmodule GRPC.Client.Adapters.MintTest do
   describe "receive_data/2 - deadline" do
     setup do
       {:ok, stream_response_pid} =
-        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(build(:client_stream), true)
+        GRPC.Client.Adapters.Mint.StreamResponseProcess.start_link(
+          build(:client_stream),
+          true,
+          nil
+        )
 
       # A connection process that is already gone: nothing will ever notify the
       # stream response process, which is what used to block the caller forever.
