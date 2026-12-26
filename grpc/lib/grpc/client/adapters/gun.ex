@@ -611,10 +611,12 @@ if Code.ensure_loaded?(:gun) do
       )
     end
 
-    # A caller may stop enumerating a reply before it ends, as `Enum.take/2` does.
-    # Nothing else resets the stream then, and its response process keeps the rest
-    # of the reply queued until the connection closes.
-    defp release_stream(%{fin: false, stream: stream}), do: cancel(stream)
+    # A server stream the caller stops reading early is reset, or its response process
+    # keeps the rest of the reply queued until the connection closes. A bidirectional
+    # stream is left open, because replies are read one at a time between requests.
+    defp release_stream(%{fin: false, stream: %{grpc_type: :server_stream} = stream}),
+      do: cancel(stream)
+
     defp release_stream(_state), do: :ok
 
     defp read_stream(%{buffer: <<>>, fin: true, fin_resp: nil}), do: nil

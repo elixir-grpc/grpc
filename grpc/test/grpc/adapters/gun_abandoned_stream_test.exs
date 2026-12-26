@@ -19,12 +19,28 @@ defmodule GRPC.Client.Adapters.GunAbandonedStreamTest do
         GRPC.Server.send_reply(stream, %Routeguide.Feature{name: "feature-#{index}"})
       end)
     end
+
+    def route_chat(notes, stream), do: Enum.each(notes, &GRPC.Server.send_reply(stream, &1))
   end
 
   setup do
     {:ok, _, port} = GRPC.Server.start(Server, 0)
     on_exit(fn -> GRPC.Server.stop(Server) end)
     %{port: port}
+  end
+
+  test "a bidirectional stream read one reply at a time stays open", %{port: port} do
+    channel = build(:channel, port: port, host: "localhost")
+    {:ok, channel} = Gun.connect(channel, [])
+    on_exit(fn -> Gun.disconnect(channel) end)
+
+    stream = Stub.route_chat(channel, timeout: 30_000)
+    GRPC.Stub.send_request(stream, %Routeguide.RouteNote{message: "one"})
+    {:ok, replies} = GRPC.Stub.recv(stream)
+    assert {:ok, %{message: "one"}} = Enum.at(replies, 0)
+
+    GRPC.Stub.send_request(stream, %Routeguide.RouteNote{message: "two"}, end_stream: true)
+    assert [{:ok, %{message: "two"}}] = Enum.to_list(replies)
   end
 
   test "a stream the caller stops reading is released", %{port: port} do
