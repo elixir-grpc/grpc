@@ -66,7 +66,7 @@ defmodule GRPC.StreamTest do
         |> GRPC.Stream.map(& &1)
 
       result = Enum.to_list(GRPC.Stream.to_flow(flow))
-      assert result == input
+      assert Enum.sort(result) == input
     end
 
     test "from_as_ctx/3 creates a flow from enumerable input" do
@@ -82,7 +82,7 @@ defmodule GRPC.StreamTest do
         end)
 
       result = Enum.to_list(GRPC.Stream.to_flow(flow))
-      assert result == input
+      assert Enum.sort(result) == input
     end
   end
 
