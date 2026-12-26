@@ -120,7 +120,7 @@ defmodule GRPC.Transport.HTTP2 do
 
   defp append_compressor(headers, _), do: headers
 
-  defp append_accepted_compressors(headers, [_] = compressors) do
+  defp append_accepted_compressors(headers, [_ | _] = compressors) do
     encoding = Enum.map_join(compressors, ",", &compressor_name/1)
     [{"grpc-accept-encoding", encoding} | headers]
   end
