@@ -306,6 +306,61 @@ defmodule GRPC.Client.Adapters.MintTest do
     end
   end
 
+  describe "receive_data/2 - final gRPC status" do
+    setup do
+      message = Protobuf.encode(build(:hello_reply_rpc))
+
+      reply = [
+        headers: [{"content-type", "application/grpc"}],
+        data: <<0, byte_size(message)::32, message::binary>>
+      ]
+
+      %{reply: reply}
+    end
+
+    test "returns UNKNOWN when the reply ends after the message", %{reply: reply} do
+      assert {:error, %GRPC.RPCError{status: 2}} = receive_reply(reply)
+    end
+
+    test "returns UNKNOWN when trailers omit grpc-status", %{reply: reply} do
+      assert {:error, %GRPC.RPCError{status: 2}} =
+               receive_reply(reply ++ [trailers: [{"x-request-id", "abc"}]])
+    end
+
+    test "a server stream yields its message before reporting the missing status", %{reply: reply} do
+      assert {:ok, responses} = receive_reply(reply, :server_stream)
+      assert [ok: message, error: %GRPC.RPCError{status: 2}] = Enum.to_list(responses)
+      assert message == build(:hello_reply_rpc)
+    end
+
+    test "accepts a reply with grpc-status 0", %{reply: reply} do
+      assert receive_reply(reply ++ [trailers: [{"grpc-status", "0"}]]) ==
+               {:ok, build(:hello_reply_rpc)}
+    end
+
+    test "preserves a trailers-only error" do
+      headers = [{"content-type", "application/grpc"}, {"grpc-status", "5"}]
+      assert {:error, %GRPC.RPCError{status: 5}} = receive_reply(headers: headers)
+    end
+
+    test "preserves a transport error after the message", %{reply: reply} do
+      assert {:error, %GRPC.RPCError{status: 14}} = receive_reply(reply ++ [error: :closed])
+    end
+  end
+
+  defp receive_reply(events, type \\ :unary) do
+    stream = build(:client_stream, grpc_type: type)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, type == :server_stream)
+
+    for {type, data} <- events do
+      :ok = Mint.StreamResponseProcess.consume(pid, type, data)
+    end
+
+    :ok = Mint.StreamResponseProcess.done(pid)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+    Mint.receive_data(%{stream | payload: payload}, [])
+  end
+
   describe "receive_data/2 - connection errors from the stream response process" do
     @describetag timeout: 5_000
 

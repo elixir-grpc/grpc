@@ -110,6 +110,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       buffer: <<>>,
       responses: :queue.new(),
       done: false,
+      grpc_status: :awaiting_headers,
       from: nil,
       compressor: nil,
       failed: false,
@@ -143,8 +144,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         %{send_headers_or_trailers: true, responses: responses} = state
       )
       when type in @header_types do
-    state = update_compressor({type, headers}, state)
-    new_responses = :queue.in(get_headers_response(headers, type), responses)
+    {response, state} = consume_headers(type, headers, state)
+    new_responses = :queue.in(response, responses)
     {:reply, :ok, %{state | responses: new_responses}, {:continue, :produce_response}}
   end
 
@@ -154,9 +155,9 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         %{send_headers_or_trailers: false, responses: responses} = state
       )
       when type in @header_types do
-    state = update_compressor({type, headers}, state)
+    {response, state} = consume_headers(type, headers, state)
 
-    case get_headers_response(headers, type) do
+    case response do
       {:error, _rpc_error} = error ->
         {:reply, :ok, %{state | responses: :queue.in(error, responses)},
          {:continue, :produce_response}}
@@ -176,8 +177,20 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         _from,
         %{responses: responses} = state
       ) do
+    state = Map.put(state, :grpc_status, :failed)
+
     {:reply, :ok, %{state | responses: :queue.in(error, responses)},
      {:continue, :produce_response}}
+  end
+
+  def handle_call(
+        {:consume_response, :done},
+        _from,
+        %{grpc_status: :pending, done: false} = state
+      ) do
+    error = GRPC.RPCError.exception(:unknown, "Response ended without grpc-status")
+    responses = :queue.in({:error, error}, state.responses)
+    {:reply, :ok, %{state | responses: responses, done: true}, {:continue, :produce_response}}
   end
 
   def handle_call({:consume_response, :done}, _from, state) do
@@ -296,10 +309,24 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     error in GRPC.RPCError -> {:error, error}
   end
 
-  defp get_headers_response(headers, type) do
-    decoded_trailers = GRPC.Transport.HTTP2.decode_headers(headers)
-    status = String.to_integer(decoded_trailers["grpc-status"] || "0")
+  defp consume_headers(type, headers, state) do
+    headers = GRPC.Transport.HTTP2.decode_headers(headers)
+    state = update_compressor({type, headers}, state)
 
+    case headers["grpc-status"] do
+      nil when type == :headers and state.grpc_status == :awaiting_headers ->
+        {{type, headers}, %{state | grpc_status: :pending}}
+
+      nil ->
+        {{type, headers}, state}
+
+      status ->
+        response = get_headers_response(headers, type, String.to_integer(status))
+        {response, Map.put(state, :grpc_status, :received)}
+    end
+  end
+
+  defp get_headers_response(decoded_trailers, type, status) do
     if status == GRPC.Status.ok() do
       {type, decoded_trailers}
     else
@@ -315,10 +342,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   end
 
   defp update_compressor({:headers, headers}, state) do
-    decoded_trailers = GRPC.Transport.HTTP2.decode_headers(headers)
-
-    compressor =
-      get_compressor(decoded_trailers["grpc-encoding"], state.grpc_stream.accepted_compressors)
+    compressor = get_compressor(headers["grpc-encoding"], state.grpc_stream.accepted_compressors)
 
     %{state | compressor: compressor}
   end
