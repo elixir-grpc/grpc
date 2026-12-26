@@ -46,6 +46,16 @@ defmodule GRPC.Integration.CompressorTest do
     end
   end
 
+  defmodule FeatureServer do
+    use GRPC.Server, service: Routeguide.RouteGuide.Service
+
+    def list_features(_rectangle, stream) do
+      GRPC.Server.set_compressor(stream, GRPC.Compressor.Gzip)
+      GRPC.Server.send_reply(stream, %Routeguide.Feature{name: "plain"}, compress: false)
+      GRPC.Server.send_reply(stream, %Routeguide.Feature{name: "compressed"})
+    end
+  end
+
   defmodule HelloStub do
     use GRPC.Stub, service: Helloworld.Greeter.Service
   end
@@ -87,6 +97,27 @@ defmodule GRPC.Integration.CompressorTest do
 
       assert reply.message == "Hello, #{name}"
       assert headers[:headers]["grpc-encoding"]
+    end)
+  end
+
+  test "Gun decompresses only the compressed replies in a server stream" do
+    run_server(FeatureServer, fn port ->
+      {:ok, channel} = GRPC.Stub.connect("localhost:#{port}", adapter: GRPC.Client.Adapters.Gun)
+      on_exit(fn -> GRPC.Stub.disconnect(channel) end)
+
+      {:ok, replies, %{headers: headers}} =
+        Routeguide.RouteGuide.Stub.list_features(channel, %Routeguide.Rectangle{},
+          accepted_compressors: [GRPC.Compressor.Gzip],
+          return_headers: true
+        )
+
+      assert headers["grpc-encoding"] == "gzip"
+
+      assert [
+               {:ok, %Routeguide.Feature{name: "plain"}},
+               {:ok, %Routeguide.Feature{name: "compressed"}},
+               {:trailers, %{"grpc-status" => "0"}}
+             ] = Enum.to_list(replies)
     end)
   end
 
