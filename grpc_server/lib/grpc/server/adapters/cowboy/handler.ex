@@ -72,7 +72,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
       server_rpc_pid = :proc_lib.spawn_link(__MODULE__, :call_rpc, [server, route, stream])
       Process.flag(:trap_exit, true)
 
-      req = :cowboy_req.set_resp_headers(HTTP2.server_headers(stream), req)
+      req = :cowboy_req.set_resp_headers(response_headers(stream), req)
 
       timer_ref =
         if timeout_ms do
@@ -111,6 +111,13 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
         {:ok, req, state}
     end
   end
+
+  defp response_headers(%{access_mode: :grpcweb, codec: codec} = stream)
+       when codec != GRPC.Codec.WebText do
+    Map.put(HTTP2.server_headers(stream), "content-type", "application/grpc-web+#{codec.name()}")
+  end
+
+  defp response_headers(stream), do: HTTP2.server_headers(stream)
 
   defp extract_exception_log_filter_opt(opts) do
     case opts[:exception_log_filter] do
