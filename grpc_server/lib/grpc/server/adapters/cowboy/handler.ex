@@ -35,8 +35,9 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     http_method = extract_http_method(req)
     exception_log_filter = extract_exception_log_filter_opt(opts)
 
-    with {:ok, access_mode, sub_type, content_type} <- find_content_type_subtype(req, opts),
-         {:ok, codec} <- find_codec(sub_type, content_type, server),
+    {:ok, access_mode, sub_type, content_type} = find_content_type_subtype(req, opts)
+
+    with {:ok, codec} <- find_codec(sub_type, content_type, server),
          {:ok, compressor} <- find_compressor(req, server) do
       stream_pid = self()
       started_at = System.monotonic_time()
@@ -107,6 +108,14 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
       {:error, error} ->
         Logger.error(fn -> inspect(error) end)
         trailers = HTTP2.server_trailers(error.status, error.message)
+
+        req =
+          if access_mode == :grpc do
+            :cowboy_req.set_resp_header("content-type", "application/grpc", req)
+          else
+            req
+          end
+
         req = send_error_trailers(req, 200, trailers, state)
         {:ok, req, state}
     end
