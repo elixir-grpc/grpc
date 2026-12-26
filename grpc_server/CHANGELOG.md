@@ -4,6 +4,8 @@
 
 ### Bug Fixes
 
+  * A server started with `GRPC.Server.start_endpoint/3` without `:max_body_size` had no request body limit. It now has the 4 MiB default, as does `max_body_size: nil` on any start path.
+
   * A server stream no longer hangs when two calls on one connection fill Cowboy's send buffers. If a stream waited for its stream buffer to drain and the connection buffer then filled, the second alarm made the stream forget it was waiting. When the buffers drained it got no ack, and the call never ended, however fast the client read (#652).
 
   * `GRPC.Server.Supervisor` crashed on unix sockets (`adapter_opts: [ip: {:local, path}]`). This is now fixed (#665).
