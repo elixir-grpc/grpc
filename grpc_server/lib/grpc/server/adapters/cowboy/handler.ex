@@ -64,9 +64,11 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     http_method = extract_http_method(req)
     exception_log_filter = extract_exception_log_filter_opt(opts)
 
-    {:ok, access_mode, sub_type, content_type} = find_content_type_subtype(req, opts)
+    {:ok, access_mode, sub_type, content_type, known_content_type?} =
+      find_content_type_subtype(req, opts)
 
-    with {:ok, codec} <- find_codec(sub_type, content_type, server),
+    with :ok <- check_content_type(access_mode, known_content_type?),
+         {:ok, codec} <- find_codec(sub_type, content_type, server),
          {:ok, compressor} <- find_compressor(req, server) do
       stream_pid = self()
       started_at = System.monotonic_time()
@@ -125,6 +127,9 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
 
       {:cowboy_loop, req, state}
     else
+      {:error, :unsupported_media_type} ->
+        {:ok, :cowboy_req.reply(415, req), state}
+
       {:error, error} ->
         Logger.error(fn -> inspect(error) end)
         trailers = HTTP2.server_trailers(error.status, error.message)
@@ -165,6 +170,9 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     end
   end
 
+  defp check_content_type(:grpc, false), do: {:error, :unsupported_media_type}
+  defp check_content_type(_, _), do: :ok
+
   defp find_codec(subtype, content_type, server) do
     if codec = Enum.find(server.__meta__(:codecs), nil, fn c -> c.name() == subtype end) do
       {:ok, codec}
@@ -189,8 +197,10 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
 
     http_method = extract_http_method(req)
 
+    detected = extract_subtype(content_type)
+
     {:ok, access_mode, subtype} =
-      case extract_subtype(content_type) do
+      case detected do
         {:ok, :unknown, "unknown"} ->
           if http_method == :post do
             {:ok, :grpc, "proto"}
@@ -204,7 +214,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
 
     access_mode = resolve_access_mode(req, access_mode, subtype)
     {access_mode, subtype} = pin_transcoded_route(opts, req, access_mode, subtype)
-    {:ok, access_mode, subtype, content_type}
+    {:ok, access_mode, subtype, content_type, not match?({:ok, :unknown, "unknown"}, detected)}
   end
 
   # A route from an HttpRule is always transcoded, whatever the Content-Type says.
