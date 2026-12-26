@@ -43,6 +43,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
       :exception_log_filter,
       :max_body_size,
       custom_resp_headers?: false,
+      reply_done?: false,
       resp_trailers: %{},
       body_bytes_read: 0,
       # Payload bytes left in this frame and the partial five-byte prefix of the next.
@@ -667,8 +668,14 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     stream_grpcweb_trailers(req, all_trailers, state)
     :cowboy_req.stream_trailers(all_trailers, req)
 
-    {:ok, req, state}
+    if state.handling_timer do
+      Process.cancel_timer(state.handling_timer)
+    end
+
+    {:ok, req, %{state | reply_done?: true}}
   end
+
+  def info({:handling_timeout, _}, req, %{reply_done?: true} = state), do: {:ok, req, state}
 
   def info({:handling_timeout, _}, req, state) do
     error = %RPCError{status: GRPC.Status.deadline_exceeded(), message: "Deadline expired"}
