@@ -200,7 +200,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
   defp find_compressor(req, server) do
     encoding = :cowboy_req.header("grpc-encoding", req)
 
-    if is_binary(encoding) do
+    if is_binary(encoding) and encoding != "identity" do
       compressor = Enum.find(server.__meta__(:compressors), nil, fn c -> c.name() == encoding end)
 
       if compressor do

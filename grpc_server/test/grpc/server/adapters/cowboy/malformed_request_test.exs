@@ -104,6 +104,23 @@ defmodule GRPC.Server.Adapters.Cowboy.MalformedRequestTest do
     end)
   end
 
+  for {encoding, flag, status} <- [
+        {nil, 0, :ok},
+        {"identity", 0, :ok},
+        {"identity", 1, :internal},
+        {"unknown", 0, :unimplemented}
+      ] do
+    headers = if encoding, do: [{"grpc-encoding", encoding}], else: []
+
+    test "a unary request with #{inspect(headers)} and compressed flag #{flag} answers #{status}",
+         %{port: port} do
+      code = apply(GRPC.Status, unquote(status), [])
+      headers = [{"content-type", "application/grpc"} | unquote(headers)]
+      reply = call(port, unquote(say_hello), headers, unquote(frame.(hello, flag)))
+      assert reply["grpc-status"] == Integer.to_string(code), "replied #{inspect(reply)}"
+    end
+  end
+
   for {claim, path, content_type, headers, body, status} <- rows do
     test "#{claim} answers #{status |> Atom.to_string() |> String.upcase()}", %{port: port} do
       code = apply(GRPC.Status, unquote(status), [])
