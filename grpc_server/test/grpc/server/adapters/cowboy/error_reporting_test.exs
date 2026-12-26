@@ -39,6 +39,11 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
     def say_hello(%{name: "rpc_error"}, _stream),
       do: raise(GRPC.RPCError, status: :not_found, message: "nope")
 
+    def say_hello(%{name: "rpc_error_with_trailers"}, stream) do
+      GRPC.Server.set_trailers(stream, %{"x-request-id" => "req-123"})
+      raise GRPC.RPCError, status: :invalid_argument, message: "bad"
+    end
+
     # The codec cannot encode an integer in a string field.
     def say_hello(%{name: "encode"}, _stream), do: %Helloworld.HelloReply{message: 123}
 
@@ -128,6 +133,13 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
 
       assert %{kind: :error, reason: %GRPC.RPCError{message: "nope"}, stacktrace: [_ | _]} =
                metadata
+    end
+
+    test "RPCError preserves custom trailers set by the handler" do
+      reply = call("rpc_error_with_trailers")
+
+      assert %{"grpc-status" => "3", "grpc-message" => "bad"} = reply
+      assert reply["x-request-id"] == "req-123"
     end
   end
 
@@ -368,7 +380,7 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
   defp disconnect(:connection_closed, conn, _ref), do: :gun.close(conn)
   defp disconnect(:stream_cancelled, conn, ref), do: :gun.cancel(conn, ref)
 
-  # Calls SayHello over HTTP/2 and returns the `grpc-*` headers of the reply.
+  # Calls SayHello over HTTP/2 and returns the headers and trailers of the reply.
   defp call(name, method \\ "POST"),
     do: with_server(ErrorServer, &call_port(&1, name, method))
 
@@ -411,10 +423,10 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
   defp await_grpc_headers(conn, ref, acc) do
     case :gun.await(conn, ref, 5_000) do
       {:response, :fin, _status, headers} ->
-        Map.merge(acc, grpc_headers(headers))
+        Map.merge(acc, Map.new(headers))
 
       {:response, :nofin, _status, headers} ->
-        await_grpc_headers(conn, ref, Map.merge(acc, grpc_headers(headers)))
+        await_grpc_headers(conn, ref, Map.merge(acc, Map.new(headers)))
 
       {:data, :fin, _data} ->
         acc
@@ -423,14 +435,10 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
         await_grpc_headers(conn, ref, acc)
 
       {:trailers, trailers} ->
-        Map.merge(acc, grpc_headers(trailers))
+        Map.merge(acc, Map.new(trailers))
 
       {:error, reason} ->
         flunk("gun error: #{inspect(reason)}")
     end
-  end
-
-  defp grpc_headers(headers) do
-    for {"grpc-" <> _ = key, value} <- headers, into: %{}, do: {key, value}
   end
 end
