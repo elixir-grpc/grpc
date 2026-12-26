@@ -98,33 +98,33 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
       assert %{"grpc-status" => "2", "grpc-message" => "Internal%20Server%20Error"} =
                call("raise")
 
-      assert_receive {:telemetry, @exception, %{duration: duration}, metadata}
+      assert_receive {:telemetry, @exception, %{duration: duration},
+                      %{server: ErrorServer} = metadata}
+
       assert duration > 0
 
       assert %{kind: :error, reason: %RuntimeError{message: "boom"}, stacktrace: [_ | _]} =
                metadata
-
-      assert metadata.server == ErrorServer
     end
 
     test "throw" do
       assert %{"grpc-status" => "2"} = call("throw")
 
-      assert_receive {:telemetry, @exception, _, metadata}
+      assert_receive {:telemetry, @exception, _, %{server: ErrorServer} = metadata}
       assert %{kind: :throw, reason: :thrown, stacktrace: [_ | _]} = metadata
     end
 
     test "exit" do
       assert %{"grpc-status" => "2"} = call("exit")
 
-      assert_receive {:telemetry, @exception, _, metadata}
+      assert_receive {:telemetry, @exception, _, %{server: ErrorServer} = metadata}
       assert %{kind: :exit, reason: :bye, stacktrace: [_ | _]} = metadata
     end
 
     test "RPCError keeps its status" do
       assert %{"grpc-status" => "5", "grpc-message" => "nope"} = call("rpc_error")
 
-      assert_receive {:telemetry, @exception, _, metadata}
+      assert_receive {:telemetry, @exception, _, %{server: ErrorServer} = metadata}
 
       assert %{kind: :error, reason: %GRPC.RPCError{message: "nope"}, stacktrace: [_ | _]} =
                metadata
@@ -145,11 +145,12 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
       assert %{"grpc-status" => "2", "grpc-message" => "Internal%20Server%20Error"} =
                call("encode")
 
-      assert_receive {:telemetry, @send_error, %{duration: duration}, metadata}
+      assert_receive {:telemetry, @send_error, %{duration: duration},
+                      %{server: ErrorServer} = metadata}
+
       assert duration > 0
 
       assert %{kind: :error, reason: %Protobuf.EncodeError{}, stacktrace: [_ | _]} = metadata
-      assert metadata.server == ErrorServer
       assert metadata.path == @path
       assert metadata.stream.method_name == "SayHello"
       refute_receive {:telemetry, @send_error, _, %{server: ErrorServer}}, 200
@@ -162,11 +163,12 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
       assert %{"grpc-status" => "13", "grpc-message" => message} = call("send")
       assert URI.decode(message) =~ "unaccepted encoding gzip"
 
-      assert_receive {:telemetry, @send_error, %{duration: duration}, metadata}
+      assert_receive {:telemetry, @send_error, %{duration: duration},
+                      %{server: ErrorServer} = metadata}
+
       assert duration > 0
 
       assert %{kind: :error, reason: %GRPC.RPCError{status: 13}, stacktrace: [_ | _]} = metadata
-      assert metadata.server == ErrorServer
       assert metadata.path == @path
       refute_receive {:telemetry, @send_error, _, %{server: ErrorServer}}, 200
       refute_receive {:telemetry, @exception, _, %{server: ErrorServer}}, 10
@@ -177,12 +179,13 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
       assert %{"grpc-status" => "13", "grpc-message" => "Internal%20Server%20Error"} =
                call("raising_compressor")
 
-      assert_receive {:telemetry, @send_error, %{duration: duration}, metadata}
+      assert_receive {:telemetry, @send_error, %{duration: duration},
+                      %{server: ErrorServer} = metadata}
+
       assert duration > 0
 
       assert %{kind: :error, reason: %RuntimeError{message: "compress failed"}} = metadata
       assert [_ | _] = metadata.stacktrace
-      assert metadata.server == ErrorServer
       assert metadata.path == @path
       refute_receive {:telemetry, @send_error, _, %{server: ErrorServer}}, 200
       refute_receive {:telemetry, @exception, _, %{server: ErrorServer}}, 10
@@ -193,12 +196,13 @@ defmodule GRPC.Server.Adapters.Cowboy.ErrorReportingTest do
       assert %{"grpc-status" => "8", "grpc-message" => message} = call("oversize")
       assert URI.decode(message) =~ "Encoded message is too large"
 
-      assert_receive {:telemetry, @send_error, %{duration: duration}, metadata}
+      assert_receive {:telemetry, @send_error, %{duration: duration},
+                      %{server: ErrorServer} = metadata}
+
       assert duration > 0
 
       assert %{kind: :error, reason: %GRPC.RPCError{status: 8}, stacktrace: [_ | _]} = metadata
       assert metadata.reason.message =~ "Encoded message is too large"
-      assert metadata.server == ErrorServer
       assert metadata.path == @path
       refute_receive {:telemetry, @send_error, _, %{server: ErrorServer}}, 200
       refute_receive {:telemetry, @exception, _, %{server: ErrorServer}}, 10

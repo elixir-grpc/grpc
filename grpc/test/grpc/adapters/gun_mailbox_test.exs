@@ -154,6 +154,7 @@ defmodule GRPC.Client.Adapters.GunMailboxTest do
 
     {:ok, channel} = GRPC.Stub.connect("localhost:#{port}")
     %{adapter_payload: %{conn_pid: conn_pid}} = channel
+    :ok = :sys.log(conn_pid, {true, 100})
 
     point = %Routeguide.Point{latitude: 409_146_138, longitude: -746_188_906}
     rectangle = %Routeguide.Rectangle{lo: point, hi: %{point | latitude: 1}}
@@ -178,6 +179,12 @@ defmodule GRPC.Client.Adapters.GunMailboxTest do
       end)
 
     refute log =~ "received gun_error"
+
+    # The connection process ignores a cancel for a stream it has already dropped, so
+    # the log shows a needless cancel only when it wins that race. Check the calls too.
+    {:ok, events} = :sys.log(conn_pid, :get)
+    assert Enum.any?(events, &match?({:in, {:"$gen_call", _, {:request, _, _, _, _}}}, &1))
+    refute Enum.any?(events, &match?({:in, {:"$gen_call", _, {:cancel, _}}}, &1))
   end
 
   defp assert_calls_work(channel) do

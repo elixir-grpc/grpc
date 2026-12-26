@@ -351,8 +351,17 @@ defmodule GRPC.Server.Adapters.Cowboy.HandlerTest do
 
       # `send_error/4` publishes and signals; cowboy then calls `terminate/3`,
       # by which point this RPC process has not died.
-      assert_receive {:telemetry, [:grpc, :server, :rpc, :abort], _, %{reason: :timeout}}
-      refute_receive {:telemetry, [:grpc, :server, :rpc, :abort], _, _}, 500
+      assert_receive {:telemetry, [:grpc, :server, :rpc, :abort], _,
+                      %{reason: :timeout, server: TrappingServer, pid: pid}}
+
+      refute_receive {:telemetry, [:grpc, :server, :rpc, :abort], _, %{server: TrappingServer}},
+                     500
+
+      # The RPC process traps the abort signal and outlives its server. Left running,
+      # it publishes `:send_error` into whichever test is running when it wakes up.
+      monitor = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _reason}, 1_000
     end
 
     test "a dropped connection publishes :abort" do
