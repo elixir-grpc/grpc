@@ -985,7 +985,8 @@ defmodule GRPC.Stub do
 
   ## Options
 
-    * `:timeout` - request timeout
+    * `:timeout` - how long to wait, in milliseconds. The default is 10 seconds for a
+      unary call and `:infinity` for a streaming one
     * `:deadline` - when the request is timeout, will override timeout
     * `:return_headers` - when true, headers will be returned.
 
@@ -1017,7 +1018,18 @@ defmodule GRPC.Stub do
   def recv(%{__interface__: interface} = stream, opts) do
     opts =
       if is_list(opts) do
-        parse_recv_opts(Keyword.put_new(opts, :timeout, @default_timeout))
+        default_timeout =
+          if Map.get(stream, :grpc_type) in [
+               :client_stream,
+               :server_stream,
+               :bidirectional_stream
+             ] do
+            :infinity
+          else
+            @default_timeout
+          end
+
+        parse_recv_opts(Keyword.put_new(opts, :timeout, default_timeout))
       else
         opts
       end
