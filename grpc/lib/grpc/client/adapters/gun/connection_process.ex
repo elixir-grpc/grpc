@@ -146,7 +146,7 @@ if Code.ensure_loaded?(:gun) do
     end
 
     @impl GenServer
-    def handle_call(:await_up, _from, %{status: :up} = state) do
+    def handle_call(:await_up, _from, %{status: status} = state) when status in [:up, :down] do
       {:reply, :ok, state}
     end
 
@@ -158,6 +158,13 @@ if Code.ensure_loaded?(:gun) do
       :ok = :gun.shutdown(gun_pid)
       reply_waiters(state, {:error, :disconnected})
       {:stop, :normal, :ok, %{state | waiters: []}}
+    end
+
+    # While Gun reconnects it queues new requests and sends them once it is back,
+    # even if the caller has given up by then. Fail them now instead.
+    def handle_call(request, _from, %{status: :down} = state)
+        when elem(request, 0) in [:request, :open_stream] do
+      {:reply, {:error, :not_connected}, state}
     end
 
     def handle_call(
@@ -255,7 +262,7 @@ if Code.ensure_loaded?(:gun) do
         state |> metadata() |> Map.put(:reconnect, true)
       )
 
-      {:noreply, %{state | generation: generation, max_concurrent_streams: :unknown}}
+      {:noreply, %{state | generation: generation, max_concurrent_streams: :unknown, status: :up}}
     end
 
     def handle_info({:gun_up, _gun_pid, _protocol}, state), do: {:noreply, state}
@@ -295,7 +302,7 @@ if Code.ensure_loaded?(:gun) do
 
       metadata = Map.put(metadata(state), :reason, reason)
       Telemetry.execute(:down, %{streams_terminated: killed_count}, metadata)
-      {:noreply, %{new_state | max_concurrent_streams: :unknown}}
+      {:noreply, %{new_state | max_concurrent_streams: :unknown, status: :down}}
     end
 
     def handle_info({:gun_notify, _gun_pid, :settings_changed, settings}, state) do

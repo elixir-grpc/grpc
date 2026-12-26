@@ -48,7 +48,7 @@ The client sees GOAWAY and lets the open calls finish on the old one. Gun and Mi
 
 The client lets the open calls finish on the old connection and sends new calls to a new one:
 
-  * The Gun adapter does this by default.
+  * The Gun adapter does this by default. A call that starts after the old connection closed and before Gun has connected again fails with `UNAVAILABLE`. Gun connects again after about 100 ms, so this lasts about 100 ms plus the handshake.
   * The Mint adapter does this with the connection pool (`config :grpc, pool_enabled: true`). The pool opens a new connection when the old one gets GOAWAY, and removes the old one when its last call ends.
   * The Mint adapter without the pool fails a call that starts during the drain with `UNAVAILABLE`. The client connects again when the drain ends. The pool also fails a call that it gave to the old connection just before the GOAWAY, with the same status. The server did not process these calls, so the client can retry them.
 

@@ -513,11 +513,14 @@ if Code.ensure_loaded?(:gun) do
     def retry_fun(retries, _opts) do
       curr = @max_retries - retries + 1
 
+      # Gun starts over at the first attempt after each drop. A short first delay
+      # redials soon after a GOAWAY, while calls fail with UNAVAILABLE, and still
+      # spaces out the redials of a connection that drops as soon as it is up.
       timeout =
-        if curr < 11 do
-          :math.pow(1.6, curr - 1) * 1000
-        else
-          120_000
+        cond do
+          curr == 1 -> 100
+          curr < 11 -> :math.pow(1.6, curr - 1) * 1000
+          true -> 120_000
         end
 
       jitter =

@@ -79,7 +79,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
           Process.send_after(self(), {:handling_timeout, self()}, timeout_ms)
         end
 
-      max_body_size = Map.get(opts, :max_body_size, @default_max_body_size)
+      max_body_size = Map.get(opts, :max_body_size) || @default_max_body_size
 
       {
         :cowboy_loop,

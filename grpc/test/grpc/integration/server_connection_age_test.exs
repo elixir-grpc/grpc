@@ -94,6 +94,45 @@ defmodule GRPC.Integration.ServerConnectionAgeTest do
     end
   end
 
+  describe "gun client drain" do
+    test "an RPC that starts during the drain runs on the new connection" do
+      run_server(
+        AgedServer,
+        fn port ->
+          watch_transport(port)
+          {:ok, channel} = GRPC.Stub.connect("127.0.0.1:#{port}")
+          assert_receive {:transport, :connected}, @ceiling
+
+          held =
+            Task.async(fn ->
+              Routeguide.RouteGuide.Stub.get_feature(channel, point(1), timeout: 10_000)
+            end)
+
+          assert_receive {:in_flight, rpc}, @ceiling
+          [old_conn] = :ranch.procs(inspect(AgedServer), :connections)
+          await_closing(old_conn)
+
+          # Gun holds the call while the old connection drains, and sends it on the
+          # new connection.
+          quick =
+            Task.async(fn ->
+              Routeguide.RouteGuide.Stub.get_feature(channel, point(2), timeout: @ceiling)
+            end)
+
+          send(rpc, :release)
+          assert {:ok, %Routeguide.Feature{name: "released"}} = Task.await(held, @ceiling)
+          assert {:ok, %Routeguide.Feature{name: "quick"}} = Task.await(quick, @ceiling)
+          assert_receive {:connections, [new_conn]}, @ceiling
+          assert new_conn != old_conn
+
+          GRPC.Stub.disconnect(channel)
+        end,
+        0,
+        @server_opts
+      )
+    end
+  end
+
   # Sends the client transport events for `port` to the test process.
   defp watch_transport(port) do
     id = {__MODULE__, make_ref()}
