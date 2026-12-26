@@ -347,7 +347,7 @@ defmodule GRPC.Client.Adapters.MintTest do
     end
   end
 
-  describe "receive_data/2 - request ended by the connection mid-request" do
+  describe "receive_data/2 - unary replies" do
     @describetag timeout: 5_000
 
     setup do
@@ -363,6 +363,30 @@ defmodule GRPC.Client.Adapters.MintTest do
         )
 
       %{stream: stream, stream_response_pid: stream_response_pid}
+    end
+
+    test "returns INTERNAL when the server sends OK without a reply message",
+         %{stream: stream, stream_response_pid: pid} do
+      :ok =
+        Mint.StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
+
+      :ok = Mint.StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:error, %GRPC.RPCError{status: status}} = Mint.receive_data(stream, [])
+      assert status == GRPC.Status.internal()
+    end
+
+    test "accepts a zero-length protobuf message",
+         %{stream: stream, stream_response_pid: pid} do
+      :ok =
+        Mint.StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
+
+      :ok = Mint.StreamResponseProcess.consume(pid, :data, <<0, 0::32>>)
+      :ok = Mint.StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:ok, %Helloworld.HelloReply{message: ""}} = Mint.receive_data(stream, [])
     end
 
     test "returns the UNAVAILABLE error the connection process produced", %{

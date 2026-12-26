@@ -316,15 +316,16 @@ if Code.ensure_loaded?(Mint.HTTP) do
         |> StreamResponseProcess.build_stream(true, recv_timeout(request_type, opts))
         |> Enum.to_list()
 
-      case check_for_error(responses) do
-        :ok ->
-          data = Keyword.fetch!(responses, :ok)
-
-          if opts[:return_headers] do
-            {:ok, data, get_headers_and_trailers(responses)}
-          else
-            {:ok, data}
-          end
+      with :ok <- check_for_error(responses),
+           {:ok, data} <- Keyword.fetch(responses, :ok) do
+        if opts[:return_headers] do
+          {:ok, data, get_headers_and_trailers(responses)}
+        else
+          {:ok, data}
+        end
+      else
+        :error ->
+          {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Missing reply message")}
 
         {:error, :deadline_exceeded} ->
           give_up_on_request(stream, pid)
