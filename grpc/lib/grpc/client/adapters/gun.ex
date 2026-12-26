@@ -626,7 +626,9 @@ if Code.ensure_loaded?(:gun) do
         fn -> state end,
         fn state ->
           case read_stream(state) do
-            nil -> {:halt, state}
+            # `state` is from before the read that found the end of the stream. Without
+            # `fin`, `release_stream/1` would cancel a stream that has finished.
+            nil -> {:halt, %{state | fin: true}}
             {item, next_state} -> {[item], next_state}
           end
         end,

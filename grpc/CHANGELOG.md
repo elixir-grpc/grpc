@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+  * The Gun adapter no longer cancels a server stream that was read to the end. The cancel did nothing to the stream, but it cost a call to the connection process and could log "The stream cannot be found." at debug level (#678).
+
 ## v1.2.0 - 2026-12-26
 
 ### Behavior Changes
