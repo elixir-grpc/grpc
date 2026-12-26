@@ -35,10 +35,10 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     http_method = extract_http_method(req)
     exception_log_filter = extract_exception_log_filter_opt(opts)
 
-    {:ok, access_mode, sub_type, content_type, unknown_content_type?} =
+    {:ok, access_mode, sub_type, content_type, known_content_type?} =
       find_content_type_subtype(req, opts)
 
-    with :ok <- check_content_type(access_mode, unknown_content_type?),
+    with :ok <- check_content_type(access_mode, known_content_type?),
          {:ok, codec} <- find_codec(sub_type, content_type, server),
          {:ok, compressor} <- find_compressor(req, server) do
       stream_pid = self()
@@ -151,7 +151,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     end
   end
 
-  defp check_content_type(:grpc, true), do: {:error, :unsupported_media_type}
+  defp check_content_type(:grpc, false), do: {:error, :unsupported_media_type}
   defp check_content_type(_, _), do: :ok
 
   defp find_codec(subtype, content_type, server) do
@@ -195,7 +195,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
 
     access_mode = resolve_access_mode(req, access_mode, subtype)
     {access_mode, subtype} = pin_transcoded_route(opts, req, access_mode, subtype)
-    {:ok, access_mode, subtype, content_type, match?({:ok, :unknown, "unknown"}, detected)}
+    {:ok, access_mode, subtype, content_type, not match?({:ok, :unknown, "unknown"}, detected)}
   end
 
   # A route from an HttpRule is always transcoded, whatever the Content-Type says.
