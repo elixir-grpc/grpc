@@ -498,7 +498,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
       deadline = request_deadline(opts[:timeout])
 
       {:ok, stream_response_pid} =
-        StreamResponseProcess.start_link(stream, return_headers_for_request?(stream, opts))
+        StreamResponseProcess.start_link(
+          stream,
+          return_headers_for_request?(stream, opts),
+          deadline
+        )
 
       response =
         try do
