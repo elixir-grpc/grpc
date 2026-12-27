@@ -291,6 +291,8 @@ defmodule GRPC.Server.Adapters.Cowboy do
           settings_timeout: idle_timeout,
           # Keep advertised windows within the flow requested by grpc_stream_h.
           stream_window_margin_size: 0,
+          # Refill near exhaustion; late stream updates can arrive after cancellation.
+          stream_window_update_threshold: 16_384,
           connection_window_margin_size: 0,
           stream_handlers: [:grpc_stream_h],
           # The default option is small
