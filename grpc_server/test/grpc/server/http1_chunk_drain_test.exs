@@ -25,7 +25,7 @@ defmodule GRPC.Server.Http1ChunkDrainTest do
   test "an early gRPC-Web error drains a chunked body before connection reuse" do
     run_server(HelloServer, fn port ->
       {:ok, socket} = open_socket(port)
-      :ok = :gen_tcp.send(socket, unfinished_request())
+      :ok = :gen_tcp.send(socket, unfinished_request(@path))
 
       assert {:ok, response} =
                recv_until(socket, <<>>, &contains?(&1, "grpc-status: 12"))
@@ -39,10 +39,26 @@ defmodule GRPC.Server.Http1ChunkDrainTest do
     end)
   end
 
+  test "an unknown route drains a chunked body before connection reuse" do
+    run_server(HelloServer, fn port ->
+      {:ok, socket} = open_socket(port)
+      :ok = :gen_tcp.send(socket, unfinished_request("/unknown.Service/Method"))
+
+      assert {:ok, response} = recv_until(socket, <<>>, &contains?(&1, "HTTP/1.1 404"))
+
+      :ok = :gen_tcp.send(socket, "0\r\n\r\n")
+      :ok = :gen_tcp.send(socket, request("next"))
+
+      assert {:ok, response} = recv_until(socket, response, &contains?(&1, "Hello, next"))
+      assert length(:binary.matches(response, "HTTP/1.1 ")) == 2
+      :gen_tcp.close(socket)
+    end)
+  end
+
   test "an early gRPC-Web error closes a connection whose request body stays open" do
     run_server(HelloServer, fn port ->
       {:ok, socket} = open_socket(port)
-      :ok = :gen_tcp.send(socket, unfinished_request())
+      :ok = :gen_tcp.send(socket, unfinished_request(@path))
 
       assert {:ok, _response} =
                recv_until(socket, <<>>, &contains?(&1, "grpc-status: 12"))
@@ -65,10 +81,10 @@ defmodule GRPC.Server.Http1ChunkDrainTest do
       "content-length: #{byte_size(body)}\r\n\r\n" <> body
   end
 
-  defp unfinished_request do
+  defp unfinished_request(path) do
     frame = <<0, 0, 0, 0, 0>>
 
-    "POST #{@path} HTTP/1.1\r\nhost: localhost\r\n" <>
+    "POST #{path} HTTP/1.1\r\nhost: localhost\r\n" <>
       "content-type: application/grpc-web+proto\r\n" <>
       "grpc-encoding: unsupported\r\ntransfer-encoding: chunked\r\n\r\n" <>
       "#{Integer.to_string(byte_size(frame), 16)}\r\n" <> frame <> "\r\n"

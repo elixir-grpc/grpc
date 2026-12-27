@@ -749,14 +749,15 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
   @drain_max_time 1_000
   @drain_quiet_time 200
 
-  defp drain_request_body(
-         %{version: :"HTTP/1.1", has_body: true, body_length: :undefined} = req,
-         state
-       ) do
+  @doc false
+  def drain_request_body(
+        %{version: :"HTTP/1.1", has_body: true, body_length: :undefined} = req,
+        state
+      ) do
     deadline = System.monotonic_time(:millisecond) + @drain_max_time
 
-    case state.pending_reader do
-      {read_ref, _pid, _ref} ->
+    case state do
+      %State{pending_reader: {read_ref, _pid, _ref}} ->
         receive do
           {:request_body, ^read_ref, :fin, _length, _body} ->
             :ok
@@ -772,7 +773,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     end
   end
 
-  defp drain_request_body(_req, _state), do: :ok
+  def drain_request_body(_req, _state), do: :ok
 
   defp do_drain_request_body(req, drained, deadline) do
     remaining_time = deadline - System.monotonic_time(:millisecond)
