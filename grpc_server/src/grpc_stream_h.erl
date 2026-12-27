@@ -49,11 +49,11 @@ init(StreamID, Req=#{ref := Ref}, Opts) ->
 %% connection window only to match requested flow, and a call refused while the
 %% client still had data in flight leaves that data uncredited. Once the window is
 %% empty no data can arrive, no flow is requested, and every call on the connection
-%% waits. One frame of flow up front makes any new stream with a body top up the
-%% window. It also keeps a single frame from exceeding the stream's flow, which
-%% would put the connection flow out of step with its streams'. GHSA-7x9q-vvph-rjcr.
+%% waits. A whole initial stream window of flow up front covers bytes a client
+%% can send before its handler reads them, so ending a stream cannot take back
+%% more flow than the connection counted. GHSA-7x9q-vvph-rjcr.
 initial_flow(#{has_body := true}, Opts) ->
-	[{flow, maps:get(max_frame_size_received, Opts, 16384)}];
+	[{flow, maps:get(initial_stream_window_size, Opts, 65535)}];
 initial_flow(_, _) ->
 	[].
 
