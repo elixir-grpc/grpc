@@ -379,8 +379,6 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
     defp call_timeout(_stream), do: :infinity
 
-    # Unary receive options bound this wait. A client stream uses the deadline
-    # saved when the request started, or waits without a deadline.
     defp recv_timeout(_stream, :unary, opts) do
       # An explicit `:deadline` wins: `GRPC.Stub` always fills in a `:timeout`,
       # so a deadline could never take effect otherwise. Both arrive here as a
@@ -393,7 +391,17 @@ if Code.ensure_loaded?(Mint.HTTP) do
       end
     end
 
-    defp recv_timeout(stream, :client_stream, _opts), do: call_timeout(stream)
+    defp recv_timeout(stream, :client_stream, opts) do
+      earliest_deadline(call_timeout(stream), recv_timeout(stream, :unary, opts))
+    end
+
+    defp earliest_deadline(call_timeout, :infinity), do: call_timeout
+
+    defp earliest_deadline(:infinity, timeout),
+      do: {:deadline, System.monotonic_time(:millisecond) + timeout}
+
+    defp earliest_deadline({:deadline, deadline}, timeout),
+      do: {:deadline, min(deadline, System.monotonic_time(:millisecond) + timeout)}
 
     defp cancel_on_halt(stream, grpc_stream, pid, :server_stream) do
       Stream.transform(
