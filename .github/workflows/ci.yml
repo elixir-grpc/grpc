@@ -99,6 +99,32 @@ jobs:
       - name: Run :gun optional dependency test
         run: MIX_INSTALL_DIR="${{ runner.temp }}/mix-install-gun" elixir script/adapter_test.exs gun
         working-directory: ./grpc
+  conformance-unit:
+    runs-on: ubuntu-latest
+    name: Conformance unit OTP ${{ matrix.otp }} / Elixir ${{ matrix.elixir }}
+    needs: check_format
+    strategy:
+      matrix:
+        include:
+          - otp: 27.x
+            elixir: 1.17.x
+          - otp: 29.x
+            elixir: 1.20.x
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+      - name: Install conformance dependencies
+        run: mix deps.get
+        working-directory: ./conformance
+      - name: Check conformance format
+        run: mix format --check-formatted
+        working-directory: ./conformance
+      - name: Run conformance unit tests
+        run: mix test --warnings-as-errors
+        working-directory: ./conformance
   interop-tests:
     runs-on: ubuntu-latest
     name: Interop tests
