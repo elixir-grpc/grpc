@@ -519,7 +519,8 @@ defmodule GRPC.Stub do
               server_stream: response_stream,
               codec: Keyword.get(opts, :codec, ch.codec),
               compressor: compressor,
-              accepted_compressors: accepted_compressors
+              accepted_compressors: accepted_compressors,
+              cancel_flag: if(req_stream && response_stream, do: :atomics.new(1, []))
           }
           |> GRPC.Client.Stream.put_payload(:__pool_lease_handle__, lease_handle)
 
@@ -956,6 +957,7 @@ defmodule GRPC.Stub do
   After that, callings to `recv/2` will return a CANCEL error.
   """
   def cancel(%{channel: channel} = stream) do
+    if flag = Map.get(stream, :cancel_flag), do: :atomics.put(flag, 1, 1)
     release_stream_lease(stream)
 
     case channel.adapter.cancel(stream) do
@@ -1139,10 +1141,10 @@ defmodule GRPC.Stub do
           {:ok, [], headers}
 
         {:ok, enum_stream} ->
-          {:ok, wrap_stream_with_lease_handle(enum_stream, handle)}
+          {:ok, wrap_replies(enum_stream, stream, handle)}
 
         {:ok, enum_stream, headers} ->
-          {:ok, wrap_stream_with_lease_handle(enum_stream, handle), headers}
+          {:ok, wrap_replies(enum_stream, stream, handle), headers}
 
         error_or_other ->
           release_lease_handle(handle)
@@ -1154,15 +1156,30 @@ defmodule GRPC.Stub do
     end
   end
 
-  defp wrap_stream_with_lease_handle(enum_stream, nil), do: enum_stream
+  defp wrap_replies(enum_stream, stream, handle) do
+    flag = Map.get(stream, :cancel_flag)
 
-  defp wrap_stream_with_lease_handle(enum_stream, handle) do
-    Stream.transform(
-      enum_stream,
-      fn -> nil end,
-      fn item, acc -> {[item], acc} end,
-      fn _acc -> release_lease_handle(handle) end
-    )
+    if flag == nil and handle == nil do
+      enum_stream
+    else
+      Stream.transform(
+        enum_stream,
+        fn -> false end,
+        fn item, cancel_reported? ->
+          cond do
+            cancel_reported? ->
+              {:halt, true}
+
+            flag != nil and :atomics.get(flag, 1) == 1 ->
+              {[{:error, @canceled_error}], true}
+
+            true ->
+              {[item], false}
+          end
+        end,
+        fn _cancel_reported? -> release_lease_handle(handle) end
+      )
+    end
   end
 
   @valid_req_opts [

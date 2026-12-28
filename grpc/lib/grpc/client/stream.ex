@@ -27,6 +27,7 @@ defmodule GRPC.Client.Stream do
             server_stream: nil,
             # TODO: it's better to get canceled status from adapter
             canceled: false,
+            cancel_flag: nil,
             compressor: nil,
             accepted_compressors: [],
             headers: %{},
