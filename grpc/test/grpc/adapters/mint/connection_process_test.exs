@@ -1026,8 +1026,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       response_state = :sys.get_state(response_pid)
       assert true == response_state.done
 
-      assert [{:error, %Mint.HTTPError{reason: {:server_closed_request, :refused_stream}}}] =
+      assert [{:error, %GRPC.RPCError{status: status}}] =
                :queue.to_list(response_state.responses)
+
+      assert status == GRPC.Status.unavailable()
 
       refute_receive {:elixir_grpc, :connection_down, _pid}
     end

@@ -7,6 +7,8 @@ defmodule GRPC.Integration.ClientDeadlineResetTest do
 
   @preface "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
   @deadline_exceeded GRPC.Status.deadline_exceeded()
+  @response_headers <<0x88, 0, 12, "content-type", 16, "application/grpc">>
+  @status_zero <<0, 11, "grpc-status", 1, "0">>
 
   for adapter <- [Gun, Mint] do
     test "#{inspect(adapter)} does not treat a CANCEL reset before the deadline as expiry" do
@@ -41,6 +43,25 @@ defmodule GRPC.Integration.ClientDeadlineResetTest do
 
       assert {:error, %GRPC.RPCError{status: @deadline_exceeded}} =
                Task.await(caller, 2_000)
+    end
+
+    test "#{inspect(adapter)} maps a midstream REFUSED_STREAM reset to unavailable" do
+      channel = connect(unquote(adapter), {:stream_reset, 7})
+
+      {:ok, replies} =
+        Routeguide.RouteGuide.Stub.list_features(channel, %Routeguide.Rectangle{})
+
+      assert [{:error, %GRPC.RPCError{status: status}}] = Enum.to_list(replies)
+      assert status == GRPC.Status.unavailable()
+    end
+
+    test "#{inspect(adapter)} completes an empty server stream" do
+      channel = connect(unquote(adapter), :empty_stream)
+
+      {:ok, replies} =
+        Routeguide.RouteGuide.Stub.list_features(channel, %Routeguide.Rectangle{})
+
+      assert Enum.to_list(replies) == []
     end
   end
 
@@ -95,9 +116,25 @@ defmodule GRPC.Integration.ClientDeadlineResetTest do
     {:ok, @preface} = :gen_tcp.recv(socket, byte_size(@preface), 5_000)
     :ok = :gen_tcp.send(socket, frame(4, 0, 0, <<>>))
     stream = request_stream(socket)
-    reset_notice = wait_for_reset(reset_mode)
-    :ok = :gen_tcp.send(socket, frame(3, 0, stream, <<8::32>>))
-    if reset_notice, do: send(reset_notice, {:reset_sent, self()})
+
+    case reset_mode do
+      {:stream_reset, code} ->
+        :ok = :gen_tcp.send(socket, frame(1, 4, stream, @response_headers))
+        :ok = :gen_tcp.send(socket, frame(3, 0, stream, <<code::32>>))
+
+      :empty_stream ->
+        :ok = :gen_tcp.send(socket, frame(1, 4, stream, @response_headers))
+        :ok = :gen_tcp.send(socket, frame(1, 5, stream, @status_zero))
+
+      mode ->
+        reset_notice = wait_for_reset(mode)
+        :ok = :gen_tcp.send(socket, frame(3, 0, stream, <<8::32>>))
+
+        if reset_notice do
+          send(reset_notice, {:reset_sent, self()})
+        end
+    end
+
     Process.sleep(3_000)
     :gen_tcp.close(socket)
   end

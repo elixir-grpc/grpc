@@ -196,7 +196,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         _from,
         %{responses: responses} = state
       ) do
-    error = {:error, deadline_reset_error(error, state.deadline)}
+    error = {:error, map_reset_error(error, state.deadline)}
     state = Map.put(state, :grpc_status, :failed)
 
     {:reply, :ok, %{state | responses: :queue.in(error, responses)},
@@ -217,7 +217,14 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {:reply, :ok, %{state | done: true}, {:continue, :produce_response}}
   end
 
-  defp deadline_reset_error(
+  defp map_reset_error(
+         %{__struct__: Mint.HTTPError, reason: {:server_closed_request, :refused_stream}},
+         _deadline
+       ) do
+    GRPC.RPCError.exception(GRPC.Status.unavailable(), "stream reset by server (REFUSED_STREAM)")
+  end
+
+  defp map_reset_error(
          %{__struct__: Mint.HTTPError, reason: {:server_closed_request, :cancel}} = error,
          deadline
        )
@@ -229,7 +236,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     end
   end
 
-  defp deadline_reset_error(error, _deadline), do: error
+  defp map_reset_error(error, _deadline), do: error
 
   defp unary_frames(%{grpc_type: type}) when type in [:unary, :client_stream],
     do: GRPC.Client.UnaryBody.new()

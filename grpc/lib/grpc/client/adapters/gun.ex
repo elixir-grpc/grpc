@@ -471,8 +471,13 @@ if Code.ensure_loaded?(:gun) do
         {:error, {:stream_error, msg}} ->
           GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :stream_error)
 
-          {:error,
-           GRPC.RPCError.exception(GRPC.Status.internal(), "stream_error: #{inspect(msg)}")}
+          status =
+            case msg do
+              {:stream_error, :refused_stream, _} -> GRPC.Status.unavailable()
+              _ -> GRPC.Status.internal()
+            end
+
+          {:error, GRPC.RPCError.exception(status, "stream_error: #{inspect(msg)}")}
 
         # Gun's own way to report a gone connection, e.g. `{:down, :normal}`
         {:error, {reason, msg}} when reason in [:down, :noproc, :normal, :shutdown] ->
