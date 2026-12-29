@@ -13,6 +13,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       frames: nil,
       responses: :queue.new(),
       compressor: nil,
+      headers: %{},
       deadline: nil,
       send_headers_or_trailers: false
     }
@@ -165,7 +166,16 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
             state
           )
 
-        expected_error = {:error, %GRPC.RPCError{message: "Internal Server Error", status: 2}}
+        error = %GRPC.RPCError{message: "Internal Server Error", status: 2}
+
+        # The metadata is kept only for a call that asks for headers.
+        expected_error =
+          if header_enabled? do
+            metadata = %GRPC.Client.ErrorMetadata{headers: %{}, trailers: Map.new(headers)}
+            {:error, {error, metadata}}
+          else
+            {:error, error}
+          end
 
         assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
         assert :queue.to_list(new_state.responses) == [expected_error]
