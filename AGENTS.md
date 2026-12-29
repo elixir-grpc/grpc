@@ -20,3 +20,15 @@ Apply these preferences to new and changed code. Keep unrelated cleanup out of t
 - Unit-test status mappings and other pure decisions. Exercise shared client behavior through both Gun and Mint when supported.
 - For stream lifecycle changes, verify cleanup on early cancellation and normal completion. Use process monitors or explicit messages to synchronize tests and scope telemetry assertions to the server or RPC under test.
 - Use `async: true` when tests isolate their resources and clean them up on exit.
+
+## Conformance
+
+- Before opening a PR with client or server changes, run the affected conformance suites from the repository root. For client changes, run both adapters. For server changes, run the server suite. For shared changes that affect both, run all three. See [conformance setup](conformance/README.md#setup).
+
+  ```sh
+  CLIENT_ADAPTER=mint conformance/run.sh config/client.yaml
+  CLIENT_ADAPTER=gun conformance/run.sh config/client.yaml
+  conformance/run.sh config/grpc.yaml
+  ```
+
+- When a fix makes a conformance case pass reliably, remove its entries from the relevant `conformance/config/*.skip.txt` and `conformance/config/*.known_flaky.txt` files in the same PR. If a pattern also covers cases that still fail, narrow it to those cases. Rerun the affected suites with the updated lists to verify the fixed cases now count toward passing coverage.
