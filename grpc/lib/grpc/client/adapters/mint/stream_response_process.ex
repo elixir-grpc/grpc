@@ -163,7 +163,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   def handle_call({:consume_response, {type, headers}}, _from, state)
       when type in @header_types do
-    headers = GRPC.Transport.HTTP2.decode_headers(headers)
+    headers = Adapter.decode_headers(headers)
     state = update_compressor({type, headers}, state)
     state = consume_headers(type, headers, state)
     {:reply, :ok, state, {:continue, :produce_response}}

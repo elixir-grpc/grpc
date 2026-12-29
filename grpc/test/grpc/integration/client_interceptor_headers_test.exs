@@ -311,6 +311,18 @@ defmodule GRPC.Integration.ClientInterceptorHeadersTest do
         end)
       end
 
+      test "the interceptor sees the header format requested by the caller", %{adapter: adapter} do
+        with_channel(adapter, [recorder(:one)], fn channel ->
+          assert {:ok, %Feature{}, %{headers: headers, trailers: trailers}} =
+                   Stub.get_feature(channel, %Point{}, return_headers: :lists)
+
+          assert headers["x-test-header"] == ["from-server"]
+          assert trailers["x-test-trailer"] == ["from-server"]
+          assert_received {:one, :headers, ^headers}
+          assert_received {:one, :trailers, ^trailers}
+        end)
+      end
+
       test "server streaming: the interceptor reads headers and trailers, the caller keeps its result",
            %{adapter: adapter} do
         with_channel(adapter, [recorder(:one)], fn channel ->

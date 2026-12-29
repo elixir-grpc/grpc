@@ -11,6 +11,9 @@ defmodule GRPC.Client.ErrorMetadata do
           return_error_metadata: true
         )
 
+  Use `return_headers: :lists` instead of `true` to receive each name's values
+  as a list in wire order, including repeated metadata.
+
   `trailers` is the block that carries the status. A server that fails a call
   before it sends headers sends that block only, so `headers` is then `%{}`.
 

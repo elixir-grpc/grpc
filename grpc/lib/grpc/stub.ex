@@ -106,8 +106,11 @@ defmodule GRPC.Stub do
     * `:deadline` - an absolute time (a `DateTime`). It overrides `:timeout`.
     * `:metadata` - a map of custom request metadata.
     * `:return_headers` - when `true`, the result carries the response headers and
-      trailers, as shown above. Default is `false`.
-    * `:return_error_metadata` - with `return_headers: true`, a failed call also
+      trailers, as shown above. Each map stores the last value for a name.
+      With `:lists`, each name maps to a list, even if it occurs once. Repeated
+      custom metadata values retain their wire order. This also applies to error
+      metadata. Default is `false`.
+    * `:return_error_metadata` - with `:return_headers` set to `true` or `:lists`, a failed call also
       returns its metadata. See `GRPC.Client.ErrorMetadata`. Default is `false`.
     * `:compressor` - the compressor for this call. It overrides the one set in `connect/2`.
     * `:accepted_compressors` - the compressors you accept in the reply, as a list.
@@ -894,7 +897,7 @@ defmodule GRPC.Stub do
     last = fn %{codec: codec, compressor: compressor} = s, _ ->
       message = codec.encode(request)
       opts = Keyword.put(opts, :compressor, compressor)
-      opts = if headers?, do: Keyword.put(opts, :return_headers, true), else: opts
+      opts = if headers?, do: force_return_headers(opts), else: opts
 
       with :ok <- GRPC.Client.Stream.check_message_length(message) do
         s
@@ -996,7 +999,8 @@ defmodule GRPC.Stub do
     * `:timeout` - how long to wait, in milliseconds. The default is 10 seconds for a
       unary call and `:infinity` for a streaming one
     * `:deadline` - when the request is timeout, will override timeout
-    * `:return_headers` - when true, headers will be returned.
+    * `:return_headers` - `true` returns the last value per name. Use `:lists` to
+      keep all values of repeated custom metadata in wire order.
     * `:return_error_metadata` - with `:return_headers`, an error from the server is
       `{:error, error, metadata}`. See `GRPC.Client.ErrorMetadata`.
 

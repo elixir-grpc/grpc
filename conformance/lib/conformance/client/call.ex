@@ -31,7 +31,7 @@ defmodule Conformance.Client.Call do
   @service "connectrpc.conformance.v1.ConformanceService"
   @unknown 2
   # Report the response metadata of successful and failed calls.
-  @metadata_opts [return_headers: true, return_error_metadata: true]
+  @metadata_opts [return_headers: :lists, return_error_metadata: true]
 
   # method => {stub function, request module, kind}
   @methods %{
@@ -482,7 +482,9 @@ defmodule Conformance.Client.Call do
     map
     |> Enum.reject(fn {name, _} -> String.starts_with?(to_string(name), ":") end)
     |> Enum.sort()
-    |> Enum.map(fn {name, value} -> %Header{name: to_string(name), value: [to_string(value)]} end)
+    |> Enum.map(fn {name, value} ->
+      %Header{name: to_string(name), value: Enum.map(List.wrap(value), &to_string/1)}
+    end)
   end
 
   defp put_error(result, error), do: %{result | error: to_error(error)}

@@ -492,6 +492,27 @@ defmodule GRPC.Client.Adapters.MintTest do
       %{stream: stream, stream_response_pid: stream_response_pid}
     end
 
+    test "recv chooses the format after repeated metadata has arrived",
+         %{stream: stream, stream_response_pid: pid} do
+      :ok = Mint.StreamResponseProcess.consume(pid, :headers, [{"x-key", "a"}, {"x-key", "b"}])
+      :ok = Mint.StreamResponseProcess.consume(pid, :data, <<0, 0::32>>)
+
+      :ok =
+        Mint.StreamResponseProcess.consume(pid, :trailers, [
+          {"grpc-status", "0"},
+          {"x-key", "c"},
+          {"x-key", "d"}
+        ])
+
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:ok, _, %{headers: headers, trailers: trailers}} =
+               Mint.receive_data(stream, return_headers: :lists)
+
+      assert headers["x-key"] == ["a", "b"]
+      assert trailers["x-key"] == ["c", "d"]
+    end
+
     test "returns UNIMPLEMENTED when the server sends OK without a reply message",
          %{stream: stream, stream_response_pid: pid} do
       :ok =

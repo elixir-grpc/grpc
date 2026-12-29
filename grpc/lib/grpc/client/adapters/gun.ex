@@ -364,7 +364,7 @@ if Code.ensure_loaded?(:gun) do
       # Trailers-only response: headers contain trailers, check status
       with :ok <- headers |> parse_trailers(%{}) |> Adapter.scope_error_metadata(opts) do
         if opts[:return_headers] do
-          {:ok, [], %{headers: headers}}
+          {:ok, [], %{headers: Adapter.response_headers(headers, opts[:return_headers])}}
         else
           {:ok, []}
         end
@@ -375,7 +375,7 @@ if Code.ensure_loaded?(:gun) do
       response = response_stream(stream, headers, opts, deadline)
 
       if opts[:return_headers] do
-        {:ok, response, %{headers: headers}}
+        {:ok, response, %{headers: Adapter.response_headers(headers, opts[:return_headers])}}
       else
         {:ok, response}
       end
@@ -394,7 +394,10 @@ if Code.ensure_loaded?(:gun) do
           {
             :ok,
             response,
-            %{headers: headers, trailers: all_trailers}
+            %{
+              headers: Adapter.response_headers(headers, opts[:return_headers]),
+              trailers: Adapter.response_headers(all_trailers, opts[:return_headers])
+            }
           }
         else
           {:ok, response}
@@ -443,7 +446,7 @@ if Code.ensure_loaded?(:gun) do
       case GRPC.Client.Adapters.Gun.StreamResponseProcess.await(response_pid, deadline) do
         {:response, fin, status, headers} ->
           with :ok <- GRPC.Client.HTTPStatus.check(status, headers, codec) do
-            {:response, GRPC.Transport.HTTP2.decode_headers(headers), fin}
+            {:response, Adapter.decode_headers(headers), fin}
           end
 
         {:data, :fin, data} ->
@@ -540,7 +543,7 @@ if Code.ensure_loaded?(:gun) do
 
         {:trailers, trailers} ->
           body = IO.iodata_to_binary(acc)
-          {:ok, body, GRPC.Transport.HTTP2.decode_headers(trailers)}
+          {:ok, body, Adapter.decode_headers(trailers)}
 
         err ->
           err
@@ -800,12 +803,15 @@ if Code.ensure_loaded?(:gun) do
       end
     end
 
-    defp update_stream_with_trailers(stream, trailers, return_headers?) do
-      trailers = GRPC.Transport.HTTP2.decode_headers(trailers)
+    defp update_stream_with_trailers(stream, trailers, format) do
+      trailers = Adapter.decode_headers(trailers)
 
       case parse_trailers(trailers, stream.headers) do
         :ok ->
-          fin_resp = if return_headers?, do: {:trailers, trailers}
+          fin_resp =
+            if format do
+              {:trailers, Adapter.response_headers(trailers, format)}
+            end
 
           stream
           |> Map.put(:fin, true)

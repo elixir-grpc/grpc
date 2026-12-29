@@ -462,6 +462,31 @@ defmodule GRPC.Client.Adapters.GunTest do
       assert status == GRPC.Status.cancelled()
     end
 
+    test "a trailers-only error preserves repeated values on request" do
+      for {format, expected} <- [{true, "b"}, {:lists, ["a", "b"]}] do
+        {:ok, pid} = Gun.StreamResponseProcess.start_link()
+
+        send(
+          pid,
+          {:gun_response, self(), make_ref(), :fin, 200,
+           [
+             {"content-type", "application/grpc"},
+             {"grpc-status", "7"},
+             {"x-key", "a"},
+             {"x-key", "b"}
+           ]}
+        )
+
+        stream = %GRPC.Client.Stream{payload: %{response_pid: pid}, server_stream: false}
+
+        assert {:error, %GRPC.RPCError{status: 7}, %GRPC.Client.ErrorMetadata{} = metadata} =
+                 Gun.receive_data(stream, return_headers: format, return_error_metadata: true)
+
+        assert metadata.headers == %{}
+        assert metadata.trailers["x-key"] == expected
+      end
+    end
+
     test "classifies a remote RPC error without changing it" do
       attach_telemetry([:grpc, :client, :rpc, :stop])
       {:ok, response_pid} = GRPC.Client.Adapters.Gun.StreamResponseProcess.start_link()

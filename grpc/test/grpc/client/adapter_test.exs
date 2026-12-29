@@ -11,6 +11,35 @@ defmodule GRPC.Client.AdapterTest do
   @headers [{"authorization", "Bearer secret-token"}, {"te", "trailers"}]
   @body "secret-body"
 
+  describe "response metadata" do
+    test "preserves the wire order of repeated fields without splitting ordinary commas" do
+      decoded =
+        Adapter.decode_headers([
+          {"x-example", "a,b"},
+          {"x-example-bin", "AA=="},
+          {"x-example", "c"},
+          {"x-example-bin", "/w"},
+          {"x-example", "d"},
+          {"grpc-message", "not%20found"},
+          {"grpc-status", "5"}
+        ])
+
+      assert Adapter.response_headers(decoded, :lists) == %{
+               "x-example" => ["a,b", "c", "d"],
+               "x-example-bin" => [<<0>>, <<255>>],
+               "grpc-message" => ["not found"],
+               "grpc-status" => ["5"]
+             }
+
+      assert Adapter.response_headers(decoded, true) == %{
+               "x-example" => "d",
+               "x-example-bin" => <<255>>,
+               "grpc-message" => "not found",
+               "grpc-status" => "5"
+             }
+    end
+  end
+
   describe "decode_reply/3" do
     test "returns the decoded reply" do
       point = %Routeguide.Point{latitude: 1, longitude: 2}
