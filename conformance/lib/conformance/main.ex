@@ -22,10 +22,9 @@ defmodule Conformance.Main do
   end
 
   defp start_server(request) do
-    # The library bounds each received message by this application setting.
     case request.message_receive_limit do
       0 -> :ok
-      limit -> Application.put_env(:grpc, :max_message_length, limit)
+      limit -> Application.put_env(:grpc, :server_max_receive_message_length, limit)
     end
 
     {opts, pem_cert} = tls_opts(request)

@@ -163,6 +163,13 @@ defmodule GRPC.Server.Adapters.Cowboy do
   end
 
   defp read_stream(%{buffer: buffer} = s) do
+    # The handler scans only native gRPC bodies, so gRPC-Web relies on this to refuse a
+    # declared length before the message is buffered.
+    with <<_flag, length::32, _::binary>> <- buffer,
+         %GRPC.RPCError{} = error <- GRPC.Server.message_too_large(length) do
+      raise error
+    end
+
     case GRPC.Message.get_message(buffer) do
       {message, rest} ->
         new_s = s |> Map.put(:buffer, rest)

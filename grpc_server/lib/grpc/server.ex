@@ -353,9 +353,16 @@ defmodule GRPC.Server do
     do: {:error, RPCError.exception(:unimplemented, "A unary call takes one message, got none")}
 
   defp validate_message(stream, body) do
+    # from_data/2 knows only :max_message_length, so the receive limit is checked around it.
+    with :ok <- check_declared_length(body) do
+      parse_message(stream, body)
+    end
+  end
+
+  defp parse_message(stream, body) do
     case GRPC.Message.from_data(stream, body) do
       {:ok, message, <<>>} ->
-        {:ok, message}
+        with :ok <- check_decompressed_length(message), do: {:ok, message}
 
       {:ok, _message, <<_flag, length::32, _::binary-size(length), _::binary>>} ->
         {:error, RPCError.exception(:unimplemented, "A unary call takes one message, got more")}
@@ -390,7 +397,12 @@ defmodule GRPC.Server do
     do: raise_internal!("The compressed flag is set, but grpc-encoding names no compressor")
 
   defp decompress!(%{compressor: compressor}, 1, message) do
-    compressor.decompress(message)
+    message = compressor.decompress(message)
+
+    case check_decompressed_length(message) do
+      :ok -> message
+      {:error, error} -> raise error
+    end
   rescue
     error in RPCError -> reraise error, __STACKTRACE__
     error -> raise internal_error("Could not decompress the request message: ", error)
@@ -416,14 +428,44 @@ defmodule GRPC.Server do
     Application.get_env(:grpc, :max_message_length, Bitwise.bsl(1, 31))
   end
 
+  # The server setting can only tighten the limit: GRPC.Message applies
+  # :max_message_length to everything it parses.
+  defp max_receive_message_length do
+    case Application.get_env(:grpc, :server_max_receive_message_length) do
+      nil -> max_message_length()
+      limit -> min(limit, max_message_length())
+    end
+  end
+
   defp check_message_length!(message) do
     if error = message_too_large(byte_size(message)), do: raise(error)
   end
 
-  # The error for a message of `length` bytes, or `nil` when it is within the limit.
+  defp check_declared_length(<<_flag::8, length::32, _::binary>>) do
+    case message_too_large(length) do
+      nil -> :ok
+      error -> {:error, error}
+    end
+  end
+
+  defp check_declared_length(_body), do: :ok
+
+  # Without the server setting a compressed message is bounded by its size on the wire
+  # only, as before, and by the compressor's own limit.
+  defp check_decompressed_length(message) do
+    with limit when limit != nil <-
+           Application.get_env(:grpc, :server_max_receive_message_length),
+         %RPCError{} = error <- message_too_large(byte_size(message)) do
+      {:error, error}
+    else
+      _within_limit -> :ok
+    end
+  end
+
+  # The error for a received message of `length` bytes, or `nil` when it is within the limit.
   @doc false
   def message_too_large(length) do
-    max_length = max_message_length()
+    max_length = max_receive_message_length()
 
     if length > max_length do
       RPCError.exception(
