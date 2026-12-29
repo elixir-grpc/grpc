@@ -57,14 +57,20 @@ defmodule GRPC.Protoc.Generator.Service do
   defp service_arg(type, _streaming? = true), do: "stream(#{type})"
   defp service_arg(type, _streaming?), do: type
 
-  defp opts(%Google.Protobuf.MethodOptions{__pb_extensions__: extensions})
-       when extensions == %{} do
-    %{}
-  end
+  defp opts(nil), do: %{}
 
-  defp opts(%Google.Protobuf.MethodOptions{__pb_extensions__: extensions}) do
-    for {{type, field}, value} <- extensions, into: %{} do
-      {field, %{type: type, value: value}}
+  defp opts(%Google.Protobuf.MethodOptions{} = options) do
+    extensions =
+      for {{type, field}, value} <- options.__pb_extensions__, into: %{} do
+        {field, %{type: type, value: value}}
+      end
+
+    case options.idempotency_level do
+      level when level in [:NO_SIDE_EFFECTS, :IDEMPOTENT] ->
+        Map.put(extensions, :__idempotency_level__, level)
+
+      _ ->
+        extensions
     end
   end
 end

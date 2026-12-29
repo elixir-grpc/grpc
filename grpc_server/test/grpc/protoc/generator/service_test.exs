@@ -3,6 +3,7 @@ defmodule GRPC.Protoc.Generator.ServiceTest do
 
   alias GRPC.Protoc.CLI
   alias GRPC.Protoc.Generator.Service
+  alias Google.Protobuf.MethodOptions
   alias Protobuf.Protoc.Context
 
   describe "generate/2" do
@@ -22,6 +23,44 @@ defmodule GRPC.Protoc.Generator.ServiceTest do
       assert content =~ "defmodule Helloworld.Greeter.Service do"
       refute content =~ "defmodule Helloworld.Greeter.Stub do"
       refute content =~ "use GRPC.Stub"
+    end
+
+    test "preserves idempotency with and without extensions and accepts absent options" do
+      ctx = CLI.parse_params(context(), "gen_stubs=false")
+      [method] = service().method
+      extension = %Google.Api.HttpRule{pattern: {:get, "/v1/hello"}}
+      extensions = %{{Google.Api.PbExtension, :http} => extension}
+
+      methods = [
+        %{method | name: "Read", options: %MethodOptions{idempotency_level: :NO_SIDE_EFFECTS}},
+        %{method | name: "Write", options: %MethodOptions{idempotency_level: :IDEMPOTENT}},
+        %{
+          method
+          | name: "Transcode",
+            options: %MethodOptions{
+              idempotency_level: :NO_SIDE_EFFECTS,
+              __pb_extensions__: extensions
+            }
+        },
+        %{method | name: "Default", options: %MethodOptions{}},
+        %{method | name: "Absent", options: nil}
+      ]
+
+      {_module, content} = Service.generate(ctx, %{service() | name: "Options", method: methods})
+      [{generated, _}] = Code.compile_string(content)
+      [read, write, transcode, default, absent] = generated.__rpc_calls__()
+
+      assert GRPC.Service.rpc_options(read, :__idempotency_level__) == :NO_SIDE_EFFECTS
+      assert GRPC.Service.rpc_options(write, :__idempotency_level__) == :IDEMPOTENT
+      assert GRPC.Service.rpc_options(transcode, :__idempotency_level__) == :NO_SIDE_EFFECTS
+
+      assert GRPC.Service.rpc_options(transcode, :http) == %{
+               type: Google.Api.PbExtension,
+               value: extension
+             }
+
+      assert GRPC.Service.rpc_options(default) == %{}
+      assert GRPC.Service.rpc_options(absent) == %{}
     end
   end
 

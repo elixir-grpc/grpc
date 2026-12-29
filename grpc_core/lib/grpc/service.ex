@@ -1,10 +1,10 @@
 defmodule GRPC.Service do
   @moduledoc """
-  Define gRPC service used by Stub and Server. You should use `Protobuf` to
-  to generate code instead of using this module directly.
+  Defines a gRPC service used by stubs and servers.
 
-  It imports DSL functions like `rpc/4` and `stream/1` for defining the RPC
-  functions easily:
+  Use `descriptor/1` to inspect a generated or hand-written service.
+
+  The service DSL imports `rpc/4` and `stream/1`:
 
       defmodule Greeter.Service do
         use GRPC.Service, name: "helloworld.Greeter"
@@ -56,6 +56,66 @@ defmodule GRPC.Service do
     quote do
       def __rpc_calls__, do: unquote(annotated_rpc_calls |> Macro.escape() |> Enum.reverse())
       def __rpc_name_collisions__, do: unquote(collisions |> Macro.escape())
+    end
+  end
+
+  @type method :: %{
+          name: String.t(),
+          request: module(),
+          response: module(),
+          grpc_type: :unary | :client_stream | :server_stream | :bidirectional_stream,
+          idempotency_level: :IDEMPOTENCY_UNKNOWN | :NO_SIDE_EFFECTS | :IDEMPOTENT
+        }
+
+  @type descriptor :: %{name: String.t(), methods: %{String.t() => method()}}
+
+  @doc """
+  Returns the fully qualified service name and its methods keyed by gRPC procedure path.
+
+  Pass the service module, such as `Greeter.Service`. Each method has its original
+  wire name, request and response message modules, streaming shape and Protobuf
+  idempotency level. The lookup works independently of Protobuf descriptor generation.
+
+  Paths are case-sensitive. Use `Map.fetch/2` to resolve a path from a request.
+  Unknown paths return `:error` without creating atoms.
+
+      descriptor = GRPC.Service.descriptor(Greeter.Service)
+      {:ok, method} = Map.fetch(descriptor.methods, "/helloworld.Greeter/SayHello")
+      method.grpc_type
+      #=> :server_stream
+
+  Protobuf distinguishes `:NO_SIDE_EFFECTS` from `:IDEMPOTENT`. A missing
+  declaration, including in older generated modules, yields `:IDEMPOTENCY_UNKNOWN`.
+  Hand-written services can declare a level with `rpc/4`:
+
+      rpc :GetUser, GetUserRequest, User, %{idempotency_level: :NO_SIDE_EFFECTS}
+  """
+  @spec descriptor(module()) :: descriptor()
+  def descriptor(service) do
+    name = service.__meta__(:name)
+
+    methods =
+      for {wire_name, {request, _}, {response, _}, options} = rpc <- service.__rpc_calls__(),
+          into: %{} do
+        method = %{
+          name: to_string(wire_name),
+          request: request,
+          response: response,
+          grpc_type: grpc_type(rpc),
+          idempotency_level: idempotency_level(options)
+        }
+
+        {"/#{name}/#{wire_name}", method}
+      end
+
+    %{name: name, methods: methods}
+  end
+
+  defp idempotency_level(options) do
+    case Map.get(options, :__idempotency_level__, Map.get(options, :idempotency_level)) do
+      :NO_SIDE_EFFECTS -> :NO_SIDE_EFFECTS
+      :IDEMPOTENT -> :IDEMPOTENT
+      _ -> :IDEMPOTENCY_UNKNOWN
     end
   end
 
