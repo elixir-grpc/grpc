@@ -39,7 +39,8 @@ CLIENT_ADAPTER=mint conformance/run.sh config/client.yaml  # client: gRPC, Mint
 CLIENT_ADAPTER=gun  conformance/run.sh config/client.yaml  # client: gRPC, Gun
 ```
 
-CI runs these three.
+CI runs the ones that the changed paths affect; the mapping is in
+`.github/workflows/conformance.yml`.
 
 `run.sh` applies two lists when they exist: `config/<name>.skip.txt` names cases that are not
 run, and `config/<name>.known_flaky.txt` cases that run but may fail. For the client, `<name>`
