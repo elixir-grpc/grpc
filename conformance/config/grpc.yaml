@@ -22,5 +22,5 @@ features:
   supportsHalfDuplexBidiOverHttp1: true
   # Connect GET only applies to the Connect protocol, which is not in this scope.
   supportsConnectGet: false
-  # The server applies the limit through the :max_message_length application setting.
+  # The server applies the limit through the :server_max_receive_message_length application setting.
   supportsMessageReceiveLimit: true

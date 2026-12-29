@@ -1,4 +1,0 @@
-# 66 cases. :max_message_length also limits sent messages, so a reply echoing a request at the
-# limit is too large to send.
-Server Message Size/**/all-requests-equal-to-server-limit
-Server Message Size/**/request-equal-to-server-limit
