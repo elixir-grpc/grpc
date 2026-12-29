@@ -2,6 +2,15 @@ defmodule GRPC.Google.RPCTest do
   use ExUnit.Case, async: true
 
   describe "encode_status/1" do
+    test "emits unpadded base64 for every encoded length remainder" do
+      for message <- ["a", "ab", "abc"] do
+        status = %Google.Rpc.Status{code: 3, message: message}
+        expected = status |> Google.Rpc.Status.encode() |> Base.encode64(padding: false)
+
+        assert GRPC.Google.RPC.encode_status(status) == expected
+      end
+    end
+
     test "encodes a valid status" do
       status = %Google.Rpc.Status{
         code: 3,
@@ -47,17 +56,16 @@ defmodule GRPC.Google.RPCTest do
   end
 
   describe "decode_status/1" do
-    test "handles padding" do
-      valid_status = %Google.Rpc.Status{
-        code: 3,
-        message: "Test error",
-        details: []
-      }
+    test "accepts padded and unpadded values" do
+      for message <- ["a", "ab", "abc"] do
+        status = %Google.Rpc.Status{code: 3, message: message}
+        binary = Google.Rpc.Status.encode(status)
 
-      encoded = GRPC.Google.RPC.encode_status(valid_status)
-
-      assert {:ok, status} = GRPC.Google.RPC.decode_status(encoded)
-      assert status == valid_status
+        for padding <- [true, false] do
+          encoded = Base.encode64(binary, padding: padding)
+          assert {:ok, ^status} = GRPC.Google.RPC.decode_status(encoded)
+        end
+      end
     end
 
     test "handles invalid base64" do
@@ -80,7 +88,7 @@ defmodule GRPC.Google.RPCTest do
       }
 
       encoded = GRPC.Google.RPC.encode_status(valid_status)
-      decoded_bytes = Base.decode64!(encoded, padding: true)
+      decoded_bytes = Base.decode64!(encoded, padding: false)
       truncated = binary_part(decoded_bytes, 0, byte_size(decoded_bytes) - 5)
       truncated_base64 = Base.encode64(truncated, padding: true)
 

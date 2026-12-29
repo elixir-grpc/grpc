@@ -81,13 +81,12 @@ Measured with connectconformance v1.0.9 on OTP 28 and Elixir 1.20:
 
 | Run | Cases | Skipped | Run | of which may fail |
 | --- | ---: | ---: | ---: | ---: |
-| Server, `config/grpc.yaml` | 2220 | 850 | 1370 | 422 |
+| Server, `config/grpc.yaml` | 2220 | 66 | 2154 | 0 |
 | Client, `config/client.yaml`, Mint | 1092 | 302 | 790 | 0 |
 | Client, `config/client.yaml`, Gun | 1092 | 318 | 774 | 0 |
 
 | Why | Server | Mint | Gun |
 | --- | ---: | ---: | ---: |
-| `grpc-status-details-bin` is padded | 784 | | |
 | `:max_message_length` also limits sent messages | 66 | | |
 | `GRPC.RPCError` carries no headers or trailers | | 120 | 120 |
 | Headers and trailers are maps: one value per repeated name | | 120 | 120 |
@@ -95,10 +94,6 @@ Measured with connectconformance v1.0.9 on OTP 28 and Elixir 1.20:
 | Failed calls drop trailers and collapse repeated names (`gRPC Trailers`) | | 16 | 16 |
 | Malformed or unusual replies reported differently | | 16 | 22 |
 | Deadline reported as a reset or closed stream, timing dependent | | | 10 |
-
-The 422 server cases that may fail belong to the same families as the padded ones. Whether a
-value needs padding depends on its length, which changes between runs, so none of their
-assertions are enforced. Fixing the padding restores 1206 server cases.
 
 Not covered at all: the Connect protocol, which the library does not implement; the client over
 gRPC-Web or HTTP/1.1; Connect GET; and the client's message receive limit, which is one
