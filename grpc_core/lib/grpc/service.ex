@@ -59,16 +59,6 @@ defmodule GRPC.Service do
     end
   end
 
-  @type method :: %{
-          name: String.t(),
-          request: module(),
-          response: module(),
-          grpc_type: :unary | :client_stream | :server_stream | :bidirectional_stream,
-          idempotency_level: :IDEMPOTENCY_UNKNOWN | :NO_SIDE_EFFECTS | :IDEMPOTENT
-        }
-
-  @type descriptor :: %{name: String.t(), methods: %{String.t() => method()}}
-
   @doc """
   Returns the fully qualified service name and its methods keyed by gRPC procedure path.
 
@@ -90,7 +80,6 @@ defmodule GRPC.Service do
 
       rpc :GetUser, GetUserRequest, User, %{idempotency_level: :NO_SIDE_EFFECTS}
   """
-  @spec descriptor(module()) :: descriptor()
   def descriptor(service) do
     name = service.__meta__(:name)
 
