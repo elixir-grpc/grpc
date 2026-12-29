@@ -73,7 +73,9 @@ defmodule GRPC.Server.GrpcWebContentTypeTest do
   end
 
   test "gRPC-Web JSON replies keep the gRPC-Web content type", %{port: port} do
-    {headers, _body} = post_frame(port, :http, "application/grpc-web+json", ~s({"name":"web"}), [])
+    {headers, _body} =
+      post_frame(port, :http, "application/grpc-web+json", ~s({"name":"web"}), [])
+
     assert headers["content-type"] == "application/grpc-web+json"
   end
 
