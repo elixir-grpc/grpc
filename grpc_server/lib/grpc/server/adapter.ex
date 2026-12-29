@@ -1,6 +1,10 @@
 defmodule GRPC.Server.Adapter do
   @moduledoc """
-  HTTP server adapter for GRPC.
+  HTTP server adapter for GRPC: a listener that `GRPC.Server` starts and stops
+  and that reads gRPC requests, such as `GRPC.Server.Adapters.Cowboy`.
+
+  A server that owns its listener and wire format implements
+  `GRPC.Server.Transport` instead, and needs none of these callbacks.
   """
 
   @callback start(
