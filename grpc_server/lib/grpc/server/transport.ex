@@ -2,6 +2,10 @@ defmodule GRPC.Server.Transport do
   @moduledoc """
   What a server implements to run gRPC services through `GRPC.Server.invoke/4`.
 
+  > #### Experimental API {: .warning}
+  >
+  > The callbacks and their arguments may change in a future release.
+
   The server owns its listener, its wire format and the decoding of requests.
   The runtime owns the call: it runs interceptors and the handler, keeps the
   response headers and trailers, orders the writes, enforces the deadline and
@@ -52,6 +56,8 @@ defmodule GRPC.Server.Transport do
   If the process that called `GRPC.Server.invoke/4` dies, the handler is killed
   and no further callback runs.
   """
+
+  @moduledoc experimental: true
 
   alias GRPC.RPCError
 

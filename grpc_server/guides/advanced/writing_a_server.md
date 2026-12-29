@@ -1,5 +1,9 @@
 # Writing a server
 
+> #### Experimental API {: .warning}
+>
+> The custom server API may introduce breaking changes in a future release.
+
 `GRPC.Server.Supervisor` serves your services over gRPC, gRPC-Web and HTTP
 transcoding. To serve the same services over another protocol, write a server
 that owns its listener and wire format, and have it call them through three

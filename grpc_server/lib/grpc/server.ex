@@ -253,6 +253,10 @@ defmodule GRPC.Server do
   Looks up the method a procedure path names, as `GRPC.Service.descriptor/1`
   describes it, so that a server can decode the request.
 
+  > #### Experimental API {: .warning}
+  >
+  > The method lookup and the fields it returns may change in a future release.
+
   `target` is a `GRPC.Endpoint` or a `GRPC.Server` module, as for `invoke/4`.
   Returns `:error` for an unknown path, without creating atoms from it.
 
@@ -260,6 +264,7 @@ defmodule GRPC.Server do
       method.request
       #=> Helloworld.HelloRequest
   """
+  @doc experimental: true
   def method(target, path) do
     with {:ok, _endpoint, server} <- resolve_server(target, path) do
       Map.fetch(GRPC.Service.descriptor(server.__meta__(:service)).methods, path)
@@ -269,6 +274,10 @@ defmodule GRPC.Server do
   @doc """
   Runs one call for a server that has its own listener and wire format. See
   `GRPC.Server.Transport`.
+
+  > #### Experimental API {: .warning}
+  >
+  > The arguments and return values of this function may change in a future release.
 
   `target` is a `GRPC.Endpoint`, which picks the server from `path` and runs its
   interceptors, or a `GRPC.Server` module on its own, which runs none. `path` is
@@ -286,6 +295,7 @@ defmodule GRPC.Server do
     * `{:ok, state}`
     * `{:error, %GRPC.RPCError{}, state}`
   """
+  @doc experimental: true
   @spec invoke(module(), String.t(), term(), GRPC.Server.Context.t()) ::
           {:ok, term()} | {:error, %GRPC.RPCError{}, term()}
   def invoke(target, path, request, %GRPC.Server.Context{} = context) do

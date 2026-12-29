@@ -2,6 +2,10 @@ defmodule GRPC.Server.Context do
   @moduledoc """
   What a server knows about one call, given to `GRPC.Server.invoke/4`.
 
+  > #### Experimental API {: .warning}
+  >
+  > The fields of this struct may change in a future release.
+
     * `:transport` - the module that implements `GRPC.Server.Transport`. Required.
     * `:state` - the transport's own data for the call. The runtime passes it to
       every callback and returns it from `GRPC.Server.invoke/4`.
@@ -14,6 +18,8 @@ defmodule GRPC.Server.Context do
       must end, or `nil` without a deadline.
     * `:local` - data for the handler and interceptors, in `stream.local`.
   """
+
+  @moduledoc experimental: true
 
   @enforce_keys [:transport]
   defstruct transport: nil,
