@@ -17,7 +17,6 @@ features:
   supportsTlsClientCerts: true
   supportsTrailers: true
   # gRPC-Web over HTTP/1.1 can stream a request and then respond (Cowboy supports it).
-  # Any failure of these cases is recorded in the skip list.
   supportsHalfDuplexBidiOverHttp1: true
   # Connect GET only applies to the Connect protocol, which is not in this scope.
   supportsConnectGet: false
