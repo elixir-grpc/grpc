@@ -475,7 +475,7 @@ defmodule GRPC.Integration.ServerTest do
     end)
   end
 
-  test "gracefully handles server shutdown disconnects" do
+  test "handler shutdown ends the stream without a status and leaves the channel usable" do
     logs =
       ExUnit.CaptureLog.capture_log([level: :error], fn ->
         run_server(FeatureServer, fn port ->
@@ -483,7 +483,15 @@ defmodule GRPC.Integration.ServerTest do
           client_stream = Routeguide.RouteGuide.Stub.route_chat(channel)
           assert %GRPC.Client.Stream{} = client_stream
           {:ok, ex_stream} = GRPC.Stub.recv(client_stream, timeout: :infinity)
-          assert [{:error, %GRPC.RPCError{status: 14}}] = Enum.into(ex_stream, [])
+
+          # Cowboy sends an empty DATA frame with END_STREAM and no trailers.
+          assert [{:error, %GRPC.RPCError{status: 2} = error}] = Enum.to_list(ex_stream)
+          assert error.message == "Response ended without grpc-status"
+
+          point = %Routeguide.Point{latitude: 1, longitude: 2}
+
+          assert {:ok, %Routeguide.Feature{location: ^point}} =
+                   Routeguide.RouteGuide.Stub.get_feature(channel, point)
         end)
       end)
 

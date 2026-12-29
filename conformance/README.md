@@ -3,9 +3,9 @@
 This directory runs the [connectrpc/conformance](https://github.com/connectrpc/conformance)
 suite against the Elixir gRPC library, as a server (`bin/server`) and as a client (`bin/client`).
 
-It covers what the library does today: a gRPC and gRPC-Web server, and a gRPC client over
-HTTP/2. Cases that fail are skipped, with the reason written above each group (see
-[Coverage](#coverage)). WebSocket streaming is not implemented or enabled.
+The suite covers the gRPC and gRPC-Web server and both gRPC client adapters over
+HTTP/2. All [4,404 configured cases](#coverage) run without skips or flaky allowances.
+WebSocket streaming is not implemented or enabled.
 
 ## Setup
 
@@ -46,7 +46,7 @@ CI runs the ones that the changed paths affect; the mapping is in
 run, and `config/<name>.known_flaky.txt` cases that run but may fail. For the client, `<name>`
 is `client.<adapter>`. The run exits 0 when every other case passes.
 
-To see the real state, run without them:
+To ignore any local exclusions, set both variables to empty strings.
 
 ```sh
 SKIP= KNOWN_FLAKY= conformance/run.sh config/grpc.yaml
@@ -83,11 +83,9 @@ Measured with connectconformance v1.0.9 on OTP 28 and Elixir 1.20:
 | --- | ---: | ---: | ---: | ---: |
 | Server, `config/grpc.yaml` | 2220 | 0 | 2220 | 0 |
 | Client, `config/client.yaml`, Mint | 1092 | 0 | 1092 | 0 |
-| Client, `config/client.yaml`, Gun | 1092 | 28 | 1064 | 0 |
+| Client, `config/client.yaml`, Gun | 1092 | 0 | 1092 | 0 |
 
-Only Gun skips cases. It reports a different status or result for 18 unusual
-responses. In 10 deadline cases, the connection can close or reset before the
-client reports `DEADLINE_EXCEEDED`.
+The 1,092 client cases run once per adapter.
 
 Not covered at all: the Connect protocol, which the library does not implement; the client over
 gRPC-Web or HTTP/1.1; Connect GET; and the client's message receive limit, which is one
