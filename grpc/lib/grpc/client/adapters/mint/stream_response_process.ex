@@ -135,15 +135,17 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {:noreply, put_in(state[:from], from), {:continue, :produce_response}}
   end
 
-  # Mint reports trailers-only responses as headers. Any data or separate
-  # trailers prove that an initial OK was not the final status.
+  # Mint reports trailers-only responses as headers. A status in that block
+  # is final only if the next event is :done. Otherwise deliver the block as
+  # initial metadata and let the actual trailers decide the outcome.
   def handle_call(
         {:consume_response, {type, _}} = event,
         from,
-        %{grpc_status: :initial_ok} = state
+        %{grpc_status: :initial_status} = state
       )
       when type in [:data, :trailers] do
-    handle_call(event, from, %{state | grpc_status: :pending})
+    state = enqueue({:headers, state.headers}, %{state | grpc_status: :pending})
+    handle_call(event, from, state)
   end
 
   # After a refused reply the rest of the body can't be framed
@@ -159,33 +161,12 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     end
   end
 
-  def handle_call(
-        {:consume_response, {type, headers}},
-        _from,
-        %{send_headers_or_trailers: true, responses: responses} = state
-      )
+  def handle_call({:consume_response, {type, headers}}, _from, state)
       when type in @header_types do
-    {response, state} = consume_headers(type, headers, state)
-    new_responses = :queue.in(response, responses)
-    {:reply, :ok, %{state | responses: new_responses}, {:continue, :produce_response}}
-  end
-
-  def handle_call(
-        {:consume_response, {type, headers}},
-        _from,
-        %{send_headers_or_trailers: false, responses: responses} = state
-      )
-      when type in @header_types do
-    {response, state} = consume_headers(type, headers, state)
-
-    case response do
-      {:error, _rpc_error} = error ->
-        {:reply, :ok, %{state | responses: :queue.in(error, responses)},
-         {:continue, :produce_response}}
-
-      _any ->
-        {:reply, :ok, state, {:continue, :produce_response}}
-    end
+    headers = GRPC.Transport.HTTP2.decode_headers(headers)
+    state = update_compressor({type, headers}, state)
+    state = consume_headers(type, headers, state)
+    {:reply, :ok, state, {:continue, :produce_response}}
   end
 
   # A late error does not replace a response that has ended.
@@ -203,6 +184,11 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
     {:reply, :ok, %{state | responses: :queue.in(error, responses)},
      {:continue, :produce_response}}
+  end
+
+  def handle_call({:consume_response, :done}, _from, %{grpc_status: :initial_status} = state) do
+    state = finish_response(:headers, state.headers, %{state | headers: %{}, done: true})
+    {:reply, :ok, state, {:continue, :produce_response}}
   end
 
   def handle_call(
@@ -361,39 +347,39 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
        GRPC.RPCError.exception(GRPC.Status.internal(), "Message could not be decompressed.")}
   end
 
-  defp consume_headers(type, headers, state) do
-    headers = GRPC.Transport.HTTP2.decode_headers(headers)
-    state = update_compressor({type, headers}, state)
-
-    case headers["grpc-status"] do
-      nil when type == :headers and state.grpc_status == :awaiting_headers ->
-        {{type, headers}, %{state | grpc_status: :pending, headers: headers}}
-
-      nil ->
-        {{type, headers}, state}
-
-      status ->
-        response =
-          headers
-          |> get_headers_response(type, String.to_integer(status))
-          |> put_metadata(state.headers, headers, state.send_headers_or_trailers)
-
-        status_state =
-          case response do
-            {:headers, _} -> :initial_ok
-            _ -> :received
-          end
-
-        # An OK status in the first block may not be the final one (see `:initial_ok`).
-        state =
-          case response do
-            {:headers, initial} -> %{state | headers: initial}
-            _ -> state
-          end
-
-        {response, Map.put(state, :grpc_status, status_state)}
-    end
+  defp consume_headers(:headers, %{"grpc-status" => _} = headers, state) do
+    %{state | grpc_status: :initial_status, headers: headers}
   end
+
+  defp consume_headers(:headers, headers, state) do
+    enqueue({:headers, headers}, %{state | grpc_status: :pending, headers: headers})
+  end
+
+  defp consume_headers(:trailers, %{"grpc-status" => _} = trailers, state) do
+    finish_response(:trailers, trailers, state)
+  end
+
+  defp consume_headers(:trailers, trailers, state), do: enqueue({:trailers, trailers}, state)
+
+  defp finish_response(type, headers, state) do
+    status = String.to_integer(headers["grpc-status"])
+
+    response =
+      if status == GRPC.Status.ok() and state.buffer != <<>> do
+        {:error, GRPC.RPCError.exception(:internal, "Incomplete gRPC response message")}
+      else
+        headers
+        |> get_headers_response(type, status)
+        |> put_metadata(state.headers, headers, state.send_headers_or_trailers)
+      end
+
+    enqueue(response, %{state | grpc_status: :received})
+  end
+
+  defp enqueue({type, _}, %{send_headers_or_trailers: false} = state) when type in @header_types,
+    do: state
+
+  defp enqueue(response, state), do: %{state | responses: :queue.in(response, state.responses)}
 
   defp get_headers_response(decoded_trailers, type, status) do
     if status == GRPC.Status.ok() do

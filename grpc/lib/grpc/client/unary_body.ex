@@ -5,6 +5,7 @@ defmodule GRPC.Client.UnaryBody do
   # they check each chunk here: `:max_message_length` alone would let a server send
   # any number of messages under the limit.
 
+  @multiple_messages "Received more than one message in the reply to a unary or client-streaming call"
   @min_trailers_limit 65_536
 
   @type t :: {:prefix, binary} | {:message, non_neg_integer} | {:trailers, binary}
@@ -28,6 +29,10 @@ defmodule GRPC.Client.UnaryBody do
     scan({:trailers, <<>>}, rest)
   end
 
+  def scan({:trailers, <<>>}, <<0::1, _::7, _::binary>>) do
+    {:error, GRPC.RPCError.exception(:unimplemented, @multiple_messages)}
+  end
+
   def scan({:trailers, buffer}, data) do
     buffer = buffer <> data
 
@@ -44,12 +49,11 @@ defmodule GRPC.Client.UnaryBody do
   def error do
     GRPC.RPCError.exception(
       status: :internal,
-      message: "Received more than one message in the reply to a unary or client-streaming call"
+      message: @multiple_messages
     )
   end
 
   defp trailers_frame?(<<>>), do: true
-  defp trailers_frame?(<<0::1, _::7, _::binary>>), do: false
 
   defp trailers_frame?(<<_flag::8, length::32, rest::binary>>),
     do: length <= trailers_limit() and byte_size(rest) <= length

@@ -346,7 +346,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         end
       else
         :error ->
-          {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Missing reply message")}
+          {:error, GRPC.RPCError.exception(GRPC.Status.unimplemented(), "Missing reply message")}
 
         {:error, {%GRPC.RPCError{}, _metadata} = error} ->
           GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
