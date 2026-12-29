@@ -18,7 +18,7 @@
   - [Server-Side Streaming](#server-side-streaming)
   - [Bidirectional Streaming](#bidirectional-streaming)
   - [Effects and Error Handling](#effects-and-error-handling)
-    - [Side Effects](#side-effects-with-effect2)
+    - [Side Effects](#side-effects)
     - [Recovery from errors](#recovery-from-errors)
     - [Unified Error Matching and Propagation](#unified-error-matching-and-propagation)
 - [Application Startup](#application-startup)
@@ -150,7 +150,7 @@ def say_bid_stream_hello(request, materializer) do
   |> GRPC.Stream.run_with(materializer)
 end
 ```
-The Stream API supports composable stream transformations via `ask`, `map`, `run` and others functions, enabling clean and declarative stream pipelines. For a complete list of available operators see [here](lib/grpc/stream.ex).
+The Stream API supports composable stream transformations via `ask`, `map`, `run` and others functions, enabling clean and declarative stream pipelines. For a complete list of available operators see [here](grpc_server/lib/grpc/stream.ex).
 
 ---
 
@@ -509,7 +509,7 @@ defmodule Helloworld.Greeter.Server do
 end
 ```
 
-See full application code in [helloworld_transcoding](examples/helloworld_transcoding) example.
+See the [transcoding guide](grpc_server/guides/advanced/transcoding.livemd) for a complete example.
 
 ### **CORS**
 

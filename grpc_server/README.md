@@ -18,7 +18,7 @@
   - [Server-Side Streaming](#server-side-streaming)
   - [Bidirectional Streaming](#bidirectional-streaming)
   - [Effects and Error Handling](#effects-and-error-handling)
-    - [Side Effects](#side-effects-with-effect2)
+    - [Side Effects](#side-effects)
     - [Recovery from errors](#recovery-from-errors)
     - [Unified Error Matching and Propagation](#unified-error-matching-and-propagation)
 - [Application Startup](#application-startup)
@@ -336,7 +336,7 @@ iex> {:ok, reply} = channel |> Helloworld.GreetingServer.Stub.say_unary_hello(re
 
 ## Target Schemes and Resolvers
 
-The `connect/2` function supports URI-like targets that are resolved via the internal **gRPC** [Resolver](grpc/lib/grpc/client/resolver.ex).
+The `connect/2` function supports URI-like targets that are resolved via the internal **gRPC** [Resolver](../grpc/lib/grpc/client/resolver.ex).
 You can connect using `DNS`, `Unix Domain sockets`, `IPv4/IPv6`, or even `xDS-based endpoints`.
 
 ### Supported formats:
@@ -471,7 +471,7 @@ defmodule Helloworld.Greeter.Server do
 end
 ```
 
-See full application code in [helloworld_transcoding](examples/helloworld_transcoding) example.
+See the [transcoding guide](guides/advanced/transcoding.livemd) for a complete example.
 
 ### **CORS**
 
