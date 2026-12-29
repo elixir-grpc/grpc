@@ -557,6 +557,124 @@ defmodule GRPC.Client.Adapters.GunTest do
     end
   end
 
+  describe "final response framing" do
+    @headers [{"content-type", "application/grpc"}]
+    @ok_trailers [{"grpc-status", "0"}]
+    @empty_message <<0, 0::32>>
+
+    test "a unary reply needs a message even when trailers report OK" do
+      for type <- [:unary, :client_stream] do
+        assert {:error, %GRPC.RPCError{status: 12}} =
+                 receive_reply(type, [{:gun_response, :fin, @headers ++ @ok_trailers}])
+
+        assert {:error, %GRPC.RPCError{status: 12}} =
+                 receive_reply(type, [
+                   {:gun_response, :nofin, @headers},
+                   {:gun_trailers, @ok_trailers}
+                 ])
+
+        assert {:ok, %Helloworld.HelloReply{}} =
+                 receive_reply(type, [
+                   {:gun_response, :nofin, @headers},
+                   {:gun_data, :nofin, @empty_message},
+                   {:gun_trailers, @ok_trailers}
+                 ])
+      end
+    end
+
+    test "an empty server stream may end with trailers-only OK" do
+      assert {:ok, []} =
+               receive_reply(:server_stream, [{:gun_response, :fin, @headers ++ @ok_trailers}])
+    end
+
+    test "DATA with END_STREAM is missing status even if initial headers carry one" do
+      events = [
+        {:gun_response, :nofin, @headers ++ [{"grpc-status", "9"}]},
+        {:gun_data, :fin, @empty_message}
+      ]
+
+      assert {:error, %GRPC.RPCError{status: 2}} = receive_reply(:unary, events)
+
+      for type <- [:server_stream, :bidirectional_stream] do
+        assert {:ok, replies} = receive_reply(type, events)
+
+        assert [ok: %Helloworld.HelloReply{}, error: %GRPC.RPCError{status: 2}] =
+                 Enum.to_list(replies)
+      end
+    end
+
+    test "a truncated prefix or body before OK trailers fails after complete messages" do
+      for partial <- [<<0, 0>>, <<0, 2::32, "x">>] do
+        assert {:ok, replies} =
+                 receive_reply(:server_stream, [
+                   {:gun_response, :nofin, @headers},
+                   {:gun_data, :nofin, @empty_message <> partial},
+                   {:gun_trailers, @ok_trailers}
+                 ])
+
+        assert [ok: %Helloworld.HelloReply{}, error: %GRPC.RPCError{status: 13}] =
+                 Enum.to_list(replies)
+      end
+    end
+
+    test "non-OK trailers take precedence over an incomplete message" do
+      events = [
+        {:gun_response, :nofin, @headers},
+        {:gun_data, :nofin, <<0, 5::32, "x">>},
+        {:gun_trailers, [{"grpc-status", "7"}]}
+      ]
+
+      assert {:ok, replies} = receive_reply(:server_stream, events)
+      assert [error: %GRPC.RPCError{status: 7}] = Enum.to_list(replies)
+    end
+
+    test "the final DATA frame still enforces unary message size and count" do
+      channel = connect_quiet()
+
+      for {data, expected} <- [{<<0, 0xFFFFFFFF::32>>, 8}, {@empty_message <> @empty_message, 12}] do
+        %{stream: stream, stream_ref: ref, response_pid: pid} = open_pending_stream(channel)
+        send(pid, {:gun_response, self(), ref, :nofin, 200, @headers})
+        send(pid, {:gun_data, self(), ref, :fin, data})
+
+        assert {:error, %GRPC.RPCError{status: ^expected}} =
+                 Gun.receive_data(%{stream | codec: GRPC.Codec.Proto}, timeout: 1_000)
+      end
+    end
+
+    test "a dropped connection after a message remains UNAVAILABLE" do
+      events = [
+        {:gun_response, :nofin, @headers},
+        {:gun_data, :nofin, @empty_message},
+        {:connection_down, :closed}
+      ]
+
+      assert {:error, %GRPC.RPCError{status: 14}} = receive_reply(:unary, events)
+      assert {:ok, replies} = receive_reply(:server_stream, events)
+      assert [ok: _, error: %GRPC.RPCError{status: 14}] = Enum.to_list(replies)
+    end
+  end
+
+  defp receive_reply(type, events) do
+    {:ok, pid} = Gun.StreamResponseProcess.start_link()
+    ref = make_ref()
+
+    Enum.each(events, fn
+      {:gun_response, fin, headers} -> send(pid, {:gun_response, self(), ref, fin, 200, headers})
+      {:gun_data, fin, data} -> send(pid, {:gun_data, self(), ref, fin, data})
+      {:gun_trailers, trailers} -> send(pid, {:gun_trailers, self(), ref, trailers})
+      {:connection_down, reason} -> send(pid, {:connection_down, reason})
+    end)
+
+    stream =
+      build(:client_stream,
+        grpc_type: type,
+        server_stream: type in [:server_stream, :bidirectional_stream],
+        payload: %{response_pid: pid}
+      )
+
+    Gun.receive_data(stream, timeout: 1_000)
+  end
+
   defp connect_quiet do
     {:ok, listen_socket} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listen_socket)

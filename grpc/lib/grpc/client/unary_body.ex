@@ -46,6 +46,10 @@ defmodule GRPC.Client.UnaryBody do
     2 * (GRPC.Client.MessageLimit.max_message_length() + trailers_limit() + 10)
   end
 
+  def missing_message do
+    {:error, GRPC.RPCError.exception(:unimplemented, "Missing reply message")}
+  end
+
   def error do
     GRPC.RPCError.exception(
       status: :internal,
