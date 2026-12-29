@@ -112,8 +112,8 @@ defmodule GRPC.Server do
   """
 
   alias GRPC.RPCError
+  alias GRPC.Server.RequestReader
   alias GRPC.Server.Router
-  alias GRPC.Server.Transcode
 
   defmacro __using__(opts) do
     quote bind_quoted: [opts: opts], location: :keep do
@@ -216,6 +216,16 @@ defmodule GRPC.Server do
         raise GRPC.RPCError, status: :unimplemented
       end
 
+      # Resolves a procedure path without creating atoms from it.
+      Enum.each(service_mod.__rpc_calls__(), fn {name, _, _, _} = rpc ->
+        func_name = name |> to_string() |> Macro.underscore() |> String.to_atom()
+
+        def __rpc__(unquote("/#{service_name}/#{name}")),
+          do: {:ok, unquote(Macro.escape(rpc)), unquote(func_name)}
+      end)
+
+      def __rpc__(_path), do: :error
+
       def service_name(_) do
         ""
       end
@@ -227,24 +237,127 @@ defmodule GRPC.Server do
     end
   end
 
+  # The entry for a transport, reached through the generated `__call_rpc__/3`. The
+  # request is read after the handler is known to exist, and outside its telemetry span.
   @doc false
-  def call(
-        _service_mod,
-        stream,
-        {_, {req_mod, req_stream}, {res_mod, res_stream}, _options} = rpc,
-        func_name
-      ) do
-    request_id = generate_request_id()
+  def call(_service_mod, stream, rpc, func_name) do
+    stream = put_rpc(stream, rpc)
 
-    stream = %{
+    with :ok <- ensure_implemented(stream.server, func_name),
+         {:ok, request} <- RequestReader.read(stream) do
+      execute(stream, func_name, request, handler(stream, func_name))
+    end
+  end
+
+  @doc """
+  Looks up the method a procedure path names, as `GRPC.Service.descriptor/1`
+  describes it, so that a server can decode the request.
+
+  > #### Experimental API {: .warning}
+  >
+  > The method lookup and the fields it returns may change in a future release.
+
+  `target` is a `GRPC.Endpoint` or a `GRPC.Server` module, as for `invoke/4`.
+  Returns `:error` for an unknown path, without creating atoms from it.
+
+      {:ok, method} = GRPC.Server.method(MyEndpoint, "/helloworld.Greeter/SayHello")
+      method.request
+      #=> Helloworld.HelloRequest
+  """
+  @doc experimental: true
+  def method(target, path) do
+    with {:ok, _endpoint, server} <- resolve_server(target, path) do
+      Map.fetch(GRPC.Service.descriptor(server.__meta__(:service)).methods, path)
+    end
+  end
+
+  @doc """
+  Runs one call for a server that has its own listener and wire format. See
+  `GRPC.Server.Transport`.
+
+  > #### Experimental API {: .warning}
+  >
+  > The arguments and return values of this function may change in a future release.
+
+  `target` is a `GRPC.Endpoint`, which picks the server from `path` and runs its
+  interceptors, or a `GRPC.Server` module on its own, which runs none. `path` is
+  the gRPC procedure path, `/package.Service/Method`. HTTP transcoding routes are
+  not resolved.
+
+  `request` is a struct of the method's request module. For a request stream it
+  is an enumerable of them, consumed only as far as the handler reads it; raising
+  a `GRPC.RPCError` from it ends the call with that error.
+
+  Blocks until the call has ended. The response goes to the transport of
+  `context`. The return value repeats the status that
+  `c:GRPC.Server.Transport.finish/3` got, with the transport's last state:
+
+    * `{:ok, state}`
+    * `{:error, %GRPC.RPCError{}, state}`
+  """
+  @doc experimental: true
+  @spec invoke(module(), String.t(), term(), GRPC.Server.Context.t()) ::
+          {:ok, term()} | {:error, %GRPC.RPCError{}, term()}
+  def invoke(target, path, request, %GRPC.Server.Context{} = context) do
+    with {:ok, endpoint, server} <- resolve_server(target, path),
+         {:ok, {name, {_, request_stream?}, _, _} = rpc, func_name} <- server.__rpc__(path),
+         :ok <- ensure_implemented(server, func_name) do
+      stream =
+        put_rpc(
+          %GRPC.Server.Stream{
+            server: server,
+            endpoint: endpoint,
+            service_name: server.__meta__(:service).__meta__(:name),
+            method_name: to_string(name),
+            grpc_type: GRPC.Service.grpc_type(rpc)
+          },
+          rpc
+        )
+
+      request = to_request(request, request_stream?)
+
+      GRPC.Server.Invocation.run(context, stream, fn stream ->
+        execute(stream, func_name, request, handler(stream, func_name))
+      end)
+    else
+      :error ->
+        GRPC.Server.Invocation.reject(context, RPCError.exception(status: :unimplemented))
+
+      {:error, error} ->
+        GRPC.Server.Invocation.reject(context, error)
+    end
+  end
+
+  defp resolve_server(target, path) do
+    Code.ensure_loaded!(target)
+
+    if function_exported?(target, :__rpc__, 1) do
+      {:ok, nil, target}
+    else
+      servers = servers_to_map(target.__meta__(:servers))
+
+      with ["", service_name, _method] <- String.split(path, "/"),
+           {:ok, server} <- Map.fetch(servers, service_name) do
+        {:ok, target, server}
+      else
+        _ -> :error
+      end
+    end
+  end
+
+  # Handlers are promised an `Elixir.Stream`, and `GRPC.Stream.from/2` would take
+  # any other enumerable for a single message.
+  defp to_request(request, true = _request_stream?), do: Elixir.Stream.map(request, & &1)
+  defp to_request(request, false = _request_stream?), do: request
+
+  defp put_rpc(stream, {_, {req_mod, _}, {res_mod, _}, _} = rpc) do
+    %{
       stream
       | request_mod: req_mod,
-        request_id: request_id,
+        request_id: generate_request_id(),
         response_mod: res_mod,
         rpc: rpc
     }
-
-    handle_request(req_stream, res_stream, stream, func_name)
   end
 
   defp generate_request_id do
@@ -257,168 +370,19 @@ defmodule GRPC.Server do
     Base.url_encode64(binary, padding: false)
   end
 
-  defp handle_request(req_s, res_s, %{server: server} = stream, func_name) do
+  defp ensure_implemented(server, func_name) do
     if function_exported?(server, func_name, 2) do
-      do_handle_request(req_s, res_s, stream, func_name)
+      :ok
     else
       {:error, GRPC.RPCError.new(:unimplemented)}
     end
   end
 
-  defp do_handle_request(
-         false,
-         res_stream,
-         %{
-           rpc: rpc,
-           request_mod: req_mod,
-           codec: codec,
-           adapter: adapter,
-           payload: payload,
-           access_mode: :http_transcoding
-         } = stream,
-         func_name
-       ) do
-    {:ok, data} = adapter.read_body(payload)
-    rule = GRPC.Service.rpc_options(rpc, :http) || %{value: %{}}
-    bindings = adapter.get_bindings(payload)
-    qs = adapter.get_qs(payload)
+  # A CORS preflight runs the interceptors, which answer it, and never the handler.
+  defp handler(%{is_preflight?: true}, _func_name), do: fn _request, _stream -> [] end
 
-    with {:ok, request_body} <- decode_transcoded_body(codec, data, req_mod),
-         {:ok, request} <- Transcode.map_request(rule.value, request_body, bindings, qs, req_mod) do
-      call_with_interceptors(res_stream, func_name, stream, request)
-    else
-      # Only an RPCError becomes a reply; any other error would end the
-      # request with an empty 204.
-      {:error, %Protobuf.JSON.DecodeError{} = error} ->
-        {:error, RPCError.exception(:invalid_argument, Exception.message(error))}
-
-      resp = {:error, _} ->
-        resp
-    end
-  end
-
-  defp do_handle_request(false, res_stream, %{is_preflight?: true} = stream, func_name) do
-    call_with_interceptors(res_stream, func_name, stream, [])
-  end
-
-  defp do_handle_request(
-         false,
-         res_stream,
-         %{request_mod: req_mod, codec: codec, adapter: adapter, payload: payload} = stream,
-         func_name
-       ) do
-    {:ok, data} = adapter.read_body(payload)
-
-    with {:ok, body} <- unpack_body(codec, data),
-         {:ok, message} <- validate_message(stream, body),
-         {:ok, request} <- decode_request(codec, message, req_mod) do
-      call_with_interceptors(res_stream, func_name, stream, request)
-    end
-  end
-
-  # Transcoding maps one request message from the path, query and body. A request
-  # stream has no such mapping, and decoding its frames alone would drop the path
-  # bindings (GHSA-xc5v-89vq-hv5m).
-  defp do_handle_request(true, _res_stream, %{access_mode: :http_transcoding}, _func_name) do
-    {:error, RPCError.exception(:unimplemented, "A request stream cannot be transcoded")}
-  end
-
-  defp do_handle_request(
-         true,
-         res_stream,
-         %{adapter: adapter, payload: payload} = stream,
-         func_name
-       ) do
-    reading_stream =
-      adapter.reading_stream(payload)
-      |> Elixir.Stream.map(fn {flag, message} ->
-        check_message_length!(message)
-        decode_stream_message!(stream, flag, message)
-      end)
-
-    call_with_interceptors(res_stream, func_name, stream, reading_stream)
-  end
-
-  defp unpack_body(codec, data) do
-    if function_exported?(codec, :unpack_from_channel, 1) do
-      {:ok, codec.unpack_from_channel(data)}
-    else
-      {:ok, data}
-    end
-  rescue
-    error -> {:error, internal_error("Could not decode the request body: ", error)}
-  end
-
-  defp validate_message(_stream, <<>>),
-    do: {:error, RPCError.exception(:unimplemented, "A unary call takes one message, got none")}
-
-  defp validate_message(stream, body) do
-    # from_data/2 knows only :max_message_length, so the receive limit is checked around it.
-    with :ok <- check_declared_length(body) do
-      parse_message(stream, body)
-    end
-  end
-
-  defp parse_message(stream, body) do
-    case GRPC.Message.from_data(stream, body) do
-      {:ok, message, <<>>} ->
-        with :ok <- check_decompressed_length(message), do: {:ok, message}
-
-      {:ok, _message, <<_flag, length::32, _::binary-size(length), _::binary>>} ->
-        {:error, RPCError.exception(:unimplemented, "A unary call takes one message, got more")}
-
-      {:ok, _message, _not_a_message} ->
-        {:error, RPCError.exception(:internal, "The request has bytes after its message")}
-
-      {:trailers, _trailers, _rest} ->
-        {:error, RPCError.exception(:internal, "A request cannot carry a trailers frame")}
-
-      {:error, _error} = error ->
-        error
-    end
-  end
-
-  defp decode_request(codec, data, req_mod) do
-    {:ok, codec.decode(data, req_mod)}
-  rescue
-    error -> {:error, internal_error("Could not decode the request message: ", error)}
-  end
-
-  defp decode_stream_message!(%{codec: codec, request_mod: req_mod} = stream, flag, message) do
-    case decode_request(codec, decompress!(stream, flag, message), req_mod) do
-      {:ok, request} -> request
-      {:error, error} -> raise error
-    end
-  end
-
-  defp decompress!(_stream, 0, message), do: message
-
-  defp decompress!(%{compressor: nil}, 1, _message),
-    do: raise_internal!("The compressed flag is set, but grpc-encoding names no compressor")
-
-  defp decompress!(%{compressor: compressor}, 1, message) do
-    message = compressor.decompress(message)
-
-    case check_decompressed_length(message) do
-      :ok -> message
-      {:error, error} -> raise error
-    end
-  rescue
-    error in RPCError -> reraise error, __STACKTRACE__
-    error -> raise internal_error("Could not decompress the request message: ", error)
-  end
-
-  defp decompress!(_stream, flag, _message) when flag in [:trailers, 0x80],
-    do: raise_internal!("A request cannot carry a trailers frame")
-
-  defp decompress!(_stream, flag, _message),
-    do: raise_internal!("A request message cannot have flag #{flag}")
-
-  defp raise_internal!(message), do: raise(RPCError, status: :internal, message: message)
-
-  defp internal_error(prefix, error) do
-    reason = error |> Exception.message() |> String.replace(~r/\s+/, " ") |> String.trim()
-    RPCError.exception(:internal, prefix <> reason)
+  defp handler(%{server: server}, func_name) do
+    fn request, stream -> apply(server, func_name, [request, stream]) end
   end
 
   # `:max_message_length` bounds one message in either direction; see
@@ -437,31 +401,6 @@ defmodule GRPC.Server do
     end
   end
 
-  defp check_message_length!(message) do
-    if error = message_too_large(byte_size(message)), do: raise(error)
-  end
-
-  defp check_declared_length(<<_flag::8, length::32, _::binary>>) do
-    case message_too_large(length) do
-      nil -> :ok
-      error -> {:error, error}
-    end
-  end
-
-  defp check_declared_length(_body), do: :ok
-
-  # Without the server setting a compressed message is bounded by its size on the wire
-  # only, as before, and by the compressor's own limit.
-  defp check_decompressed_length(message) do
-    with limit when limit != nil <-
-           Application.get_env(:grpc, :server_max_receive_message_length),
-         %RPCError{} = error <- message_too_large(byte_size(message)) do
-      {:error, error}
-    else
-      _within_limit -> :ok
-    end
-  end
-
   # The error for a received message of `length` bytes, or `nil` when it is within the limit.
   @doc false
   def message_too_large(length) do
@@ -476,25 +415,18 @@ defmodule GRPC.Server do
     end
   end
 
-  # A body the codec can't parse is the client's error, not the server's.
-  defp decode_transcoded_body(codec, data, req_mod) do
-    {:ok, codec.decode(data, req_mod)}
-  rescue
-    error -> {:error, RPCError.exception(:invalid_argument, Exception.message(error))}
-  end
-
-  defp call_with_interceptors(
-         res_stream,
+  # The one path that runs a handler. Every call goes through it exactly once.
+  defp execute(
+         %{server: server, endpoint: endpoint, rpc: {_, _, {_, response_stream?}, _}} = stream,
          func_name,
-         %{server: server, endpoint: endpoint} = stream,
-         req
+         request,
+         handler
        ) do
     GRPC.Telemetry.server_span(server, endpoint, func_name, stream, fn ->
       last = fn r, s ->
-        # no response is rquired for preflight requests
-        reply = if stream.is_preflight?, do: [], else: apply(server, func_name, [r, s])
+        reply = handler.(r, s)
 
-        if res_stream do
+        if response_stream? do
           {:ok, stream}
         else
           {:ok, stream, reply}
@@ -503,7 +435,7 @@ defmodule GRPC.Server do
 
       next = build_chain(interceptors(endpoint, server), last)
 
-      next.(req, stream)
+      next.(request, stream)
     end)
   end
 

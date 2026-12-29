@@ -77,6 +77,12 @@ jobs:
         run: mix test --warnings-as-errors
       - name: Run Warning Tests
         run: mix test --only warning_test
+      - name: Run the custom server example
+        run: |
+          mix deps.get 1>/dev/null
+          mix format --check-formatted
+          mix test --warnings-as-errors
+        working-directory: ./examples/custom_server
       - name: Retrieve mint install cache
         uses: actions/cache@v4
         id: mix-mint-cache

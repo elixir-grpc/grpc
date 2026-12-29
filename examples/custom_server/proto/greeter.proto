@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package fixture;
+
+service Greeter {
+  rpc Unary(Request) returns (Reply);
+  rpc Collect(stream Request) returns (Reply);
+  rpc Expand(Request) returns (stream Reply);
+  rpc Chat(stream Request) returns (stream Reply);
+}
+
+message Request {
+  string text = 1;
+}
+
+message Reply {
+  string text = 1;
+}
