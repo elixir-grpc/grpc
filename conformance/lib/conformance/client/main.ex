@@ -15,40 +15,29 @@ defmodule Conformance.Client.Main do
     {:ok, out} = Agent.start_link(fn -> nil end)
     {:ok, _} = Conformance.Client.Channels.start_link(name: Conformance.Client.Channels)
 
-    loop(Conformance.Protocol.open_input(), adapter, out, 0)
+    loop(Conformance.Protocol.open_input(), adapter, out, [])
     System.halt(0)
   end
 
-  defp loop(input, adapter, out, in_flight) do
+  defp loop(input, adapter, out, tasks) do
     case Conformance.Protocol.read(input) do
       :eof ->
-        wait_for(0, in_flight)
+        wait_for(tasks, 0)
 
       message ->
         request = ClientCompatRequest.decode(message)
+        tasks = wait_for(tasks, @max_in_flight - 1)
+        task = Task.async(fn -> write(out, execute(request, adapter)) end)
 
-        in_flight =
-          if in_flight >= @max_in_flight,
-            do: wait_for(@max_in_flight - 1, in_flight),
-            else: in_flight
-
-        parent = self()
-
-        spawn(fn ->
-          write(out, execute(request, adapter))
-          send(parent, :done)
-        end)
-
-        loop(input, adapter, out, in_flight + 1)
+        loop(input, adapter, out, [task | tasks])
     end
   end
 
-  defp wait_for(target, in_flight) when in_flight <= target, do: in_flight
+  defp wait_for(tasks, target) when length(tasks) <= target, do: tasks
 
-  defp wait_for(target, in_flight) do
-    receive do
-      :done -> wait_for(target, in_flight - 1)
-    end
+  defp wait_for(tasks, target) do
+    results = Task.yield_many(tasks, limit: length(tasks) - target, timeout: :infinity)
+    wait_for(for({task, nil} <- results, do: task), target)
   end
 
   defp execute(%ClientCompatRequest{test_name: name} = request, adapter) do
