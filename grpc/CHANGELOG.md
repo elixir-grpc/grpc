@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Enhancements
+
+  * Pass `return_headers: :lists` to keep repeated response metadata values in wire order. With `return_headers: true`, the last value still wins.
+  * Unary and server-streaming calls accept an `:on_request` callback. It receives a function you can call to cancel the request before the first reply or while reading replies.
+
+### Behavior Changes
+
+  * Both adapters now report `UNIMPLEMENTED` for a second reply to a unary or client-streaming call. They still reset the stream as soon as they detect the extra message. Mint also reports `UNIMPLEMENTED` if a successful call of either kind has no reply.
+
+### Bug Fixes
+
+  * Mint reports an incomplete response frame at the end of a stream and uses the final trailers when an initial status is followed by data or another status.
+
 ## v1.2.1 - 2026-12-26
 
 ### Bug Fixes

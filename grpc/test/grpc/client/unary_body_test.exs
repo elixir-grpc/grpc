@@ -16,8 +16,15 @@ defmodule GRPC.Client.UnaryBodyTest do
     end
   end
 
-  test "refuses a second message and anything after the trailers" do
-    for extra <- [@message, <<0>>, @trailers <> "x", <<128, 0xFFFFFFFF::32>>] do
+  test "refuses a second message as soon as its flag arrives" do
+    for extra <- [@message, <<0>>, <<1>>] do
+      assert {:error, %GRPC.RPCError{status: 12}} =
+               UnaryBody.scan(UnaryBody.new(), @message <> extra)
+    end
+  end
+
+  test "refuses oversized trailers and anything after the trailers" do
+    for extra <- [@trailers <> "x", <<128, 0xFFFFFFFF::32>>] do
       assert {:error, %GRPC.RPCError{status: 13}} =
                UnaryBody.scan(UnaryBody.new(), @message <> extra)
     end

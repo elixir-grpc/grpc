@@ -345,6 +345,40 @@ defmodule GRPC.Client.Adapters.MintTest do
                receive_reply(reply ++ [trailers: [{"grpc-status", "5"}]])
     end
 
+    test "ignores an initial error when a body or separate trailers follow", %{reply: reply} do
+      headers = [{"grpc-status", "9"} | reply[:headers]]
+
+      assert {:error, %GRPC.RPCError{status: 2}} =
+               receive_reply(headers: headers, data: reply[:data])
+
+      assert {:error, %GRPC.RPCError{status: 5}} =
+               receive_reply(headers: headers, trailers: [{"grpc-status", "5"}])
+
+      assert {:ok, responses} =
+               receive_reply(
+                 [headers: headers, data: reply[:data], trailers: [{"grpc-status", "0"}]],
+                 :server_stream
+               )
+
+      assert [ok: message] = Enum.to_list(responses)
+      assert message == build(:hello_reply_rpc)
+    end
+
+    test "rejects a missing unary or client-streaming message on OK" do
+      for type <- [:unary, :client_stream] do
+        assert {:error, %GRPC.RPCError{status: 12}} =
+                 receive_reply([headers: [{"grpc-status", "0"}]], type)
+      end
+    end
+
+    test "reports an incomplete prefix or payload after complete messages", %{reply: reply} do
+      for tail <- [<<0, 0>>, <<0, 5::32, "a">>] do
+        events = reply ++ [data: tail, trailers: [{"grpc-status", "0"}]]
+        assert {:ok, responses} = receive_reply(events, :server_stream)
+        assert [ok: _, error: %GRPC.RPCError{status: 13}] = Enum.to_list(responses)
+      end
+    end
+
     test "separate trailers must carry the status even on an empty stream" do
       headers = [{"content-type", "application/grpc"}, {"grpc-status", "0"}]
       reply = [headers: headers, trailers: [{"x-request-id", "abc"}]]
@@ -458,7 +492,28 @@ defmodule GRPC.Client.Adapters.MintTest do
       %{stream: stream, stream_response_pid: stream_response_pid}
     end
 
-    test "returns INTERNAL when the server sends OK without a reply message",
+    test "recv chooses the format after repeated metadata has arrived",
+         %{stream: stream, stream_response_pid: pid} do
+      :ok = Mint.StreamResponseProcess.consume(pid, :headers, [{"x-key", "a"}, {"x-key", "b"}])
+      :ok = Mint.StreamResponseProcess.consume(pid, :data, <<0, 0::32>>)
+
+      :ok =
+        Mint.StreamResponseProcess.consume(pid, :trailers, [
+          {"grpc-status", "0"},
+          {"x-key", "c"},
+          {"x-key", "d"}
+        ])
+
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:ok, _, %{headers: headers, trailers: trailers}} =
+               Mint.receive_data(stream, return_headers: :lists)
+
+      assert headers["x-key"] == ["a", "b"]
+      assert trailers["x-key"] == ["c", "d"]
+    end
+
+    test "returns UNIMPLEMENTED when the server sends OK without a reply message",
          %{stream: stream, stream_response_pid: pid} do
       :ok =
         Mint.StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
@@ -467,7 +522,7 @@ defmodule GRPC.Client.Adapters.MintTest do
       :ok = Mint.StreamResponseProcess.done(pid)
 
       assert {:error, %GRPC.RPCError{status: status}} = Mint.receive_data(stream, [])
-      assert status == GRPC.Status.internal()
+      assert status == GRPC.Status.unimplemented()
     end
 
     test "accepts a zero-length protobuf message",

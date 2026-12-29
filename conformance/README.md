@@ -82,16 +82,12 @@ Measured with connectconformance v1.0.9 on OTP 28 and Elixir 1.20:
 | Run | Cases | Skipped | Run | of which may fail |
 | --- | ---: | ---: | ---: | ---: |
 | Server, `config/grpc.yaml` | 2220 | 0 | 2220 | 0 |
-| Client, `config/client.yaml`, Mint | 1092 | 194 | 898 | 0 |
-| Client, `config/client.yaml`, Gun | 1092 | 210 | 882 | 0 |
+| Client, `config/client.yaml`, Mint | 1092 | 0 | 1092 | 0 |
+| Client, `config/client.yaml`, Gun | 1092 | 28 | 1064 | 0 |
 
-| Why | Server | Mint | Gun |
-| --- | ---: | ---: | ---: |
-| Headers and trailers are maps: one value per repeated name | | 140 | 140 |
-| No way to cancel a unary or server-streaming call | | 30 | 30 |
-| Failed calls collapse repeated names (`gRPC Trailers`) | | 8 | 8 |
-| Malformed or unusual replies reported differently | | 16 | 22 |
-| Deadline reported as a reset or closed stream, timing dependent | | | 10 |
+Only Gun skips cases. It reports a different status or result for 18 unusual
+responses. In 10 deadline cases, the connection can close or reset before the
+client reports `DEADLINE_EXCEEDED`.
 
 Not covered at all: the Connect protocol, which the library does not implement; the client over
 gRPC-Web or HTTP/1.1; Connect GET; and the client's message receive limit, which is one
