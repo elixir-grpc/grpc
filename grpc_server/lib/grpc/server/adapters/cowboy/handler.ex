@@ -1244,10 +1244,13 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     #
     # trailers are instead denoted with the "trailer flag"
     # which has the MSB set to 1.
+    trailers_text = Enum.map_join(trailers, fn {k, v} -> "#{k}: #{String.trim(v)}\r\n" end)
+
     {:ok, data, _length} =
-      trailers
-      |> Enum.map_join(fn {k, v} -> "#{k}: #{String.trim(v)}\r\n" end)
-      |> GRPC.Message.to_data(message_flag: @trailers_flag)
+      GRPC.Message.to_data(trailers_text,
+        message_flag: @trailers_flag,
+        max_message_length: byte_size(trailers_text)
+      )
 
     packed =
       if function_exported?(state.codec, :pack_for_channel, 1) do

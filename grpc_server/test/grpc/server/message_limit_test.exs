@@ -71,6 +71,24 @@ defmodule GRPC.Server.MessageLimitTest do
       end)
     end
 
+    test "an oversized gRPC-Web request reports RESOURCE_EXHAUSTED with a small receive limit" do
+      Application.put_env(:grpc, :max_message_length, 100)
+
+      run_server(HelloServer, fn port ->
+        assert {200, body} = say_hello_web(port, String.duplicate("x", 101))
+        assert :binary.match(body, "grpc-status: 8\r\n") != :nomatch
+      end)
+    end
+
+    test "a gRPC-Web request below a small receive limit succeeds" do
+      Application.put_env(:grpc, :max_message_length, 100)
+
+      run_server(HelloServer, fn port ->
+        assert {200, body} = say_hello_web(port, "ok")
+        assert :binary.match(body, "grpc-status: 0\r\n") != :nomatch
+      end)
+    end
+
     test "a message of a request stream over the limit fails with RESOURCE_EXHAUSTED" do
       run_server(RouteServer, fn port ->
         small = grpc_frame(Protobuf.encode(%Routeguide.Point{latitude: 1, longitude: 2}))
@@ -110,6 +128,33 @@ defmodule GRPC.Server.MessageLimitTest do
     conn = open_h2(port)
     ref = :gun.post(conn, "/helloworld.Greeter/SayHello", request_headers(), body)
     result = collect_status(conn, ref)
+    :gun.close(conn)
+    result
+  end
+
+  defp say_hello_web(port, name) do
+    body = grpc_frame(Protobuf.encode(%Helloworld.HelloRequest{name: name}))
+    {:ok, conn} = :gun.open(~c"localhost", port, %{protocols: [:http]})
+    {:ok, :http} = :gun.await_up(conn, 5_000)
+
+    ref =
+      :gun.post(
+        conn,
+        "/helloworld.Greeter/SayHello",
+        [{"content-type", "application/grpc-web+proto"}],
+        body
+      )
+
+    result =
+      case :gun.await(conn, ref, 3_000) do
+        {:response, :fin, status, _headers} ->
+          {status, <<>>}
+
+        {:response, :nofin, status, _headers} ->
+          {:ok, response_body} = :gun.await_body(conn, ref, 3_000)
+          {status, response_body}
+      end
+
     :gun.close(conn)
     result
   end
