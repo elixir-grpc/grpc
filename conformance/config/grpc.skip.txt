@@ -3,10 +3,6 @@
 Server Message Size/**/all-requests-equal-to-server-limit
 Server Message Size/**/request-equal-to-server-limit
 
-# 4 cases. A gRPC-Web request with an unsupported compression is answered without the gRPC-Web
-# content-type.
-gRPC-Web Unexpected Requests/**/unexpected-compression
-
 # 784 cases. The server pads grpc-status-details-bin, which the protocol says servers should not.
 # Padding depends on length, which varies, so grpc.known_flaky.txt covers the sibling cases.
 Duplicate Metadata/*/*/Codec:CODEC_JSON/*/TLS:false/*/*/error-no-responses

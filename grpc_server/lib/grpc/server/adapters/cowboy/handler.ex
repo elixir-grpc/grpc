@@ -70,7 +70,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
 
     with :ok <- check_content_type(access_mode, known_content_type?),
          {:ok, codec} <- find_codec(sub_type, content_type, server),
-         {:ok, compressor} <- find_compressor(req, server) do
+         {:ok, compressor} <- find_compressor(req, server, codec) do
       stream_pid = self()
       started_at = System.monotonic_time()
       http_transcode = access_mode == :http_transcoding
@@ -131,15 +131,22 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
       {:error, :unsupported_media_type} ->
         {:ok, :cowboy_req.reply(415, req), state}
 
-      {:error, error} ->
+      {:error, error, codec} ->
         Logger.error(fn -> inspect(error) end)
         trailers = HTTP2.server_trailers(error.status, error.message)
 
-        req =
-          if access_mode == :grpc do
-            :cowboy_req.set_resp_header("content-type", "application/grpc", req)
-          else
-            req
+        {req, state} =
+          case access_mode do
+            :grpc ->
+              {:cowboy_req.set_resp_header("content-type", "application/grpc", req), state}
+
+            # Without a codec there is no negotiated gRPC-Web type to reply in.
+            :grpcweb when not is_nil(codec) ->
+              state = %State{state | access_mode: access_mode, codec: codec}
+              {:cowboy_req.set_resp_headers(response_headers(state), req), state}
+
+            _ ->
+              {req, state}
           end
 
         req = send_error_trailers(req, 200, trailers, state)
@@ -182,7 +189,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
        RPCError.exception(
          status: :unimplemented,
          message: "No codec registered for content-type #{content_type}"
-       )}
+       ), nil}
     end
   end
 
@@ -241,7 +248,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
     end
   end
 
-  defp find_compressor(req, server) do
+  defp find_compressor(req, server, codec) do
     encoding = :cowboy_req.header("grpc-encoding", req)
 
     if is_binary(encoding) and encoding != "identity" do
@@ -254,7 +261,7 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
          RPCError.exception(
            status: :unimplemented,
            message: "Not found compressor registered for grpc-encoding #{encoding}"
-         )}
+         ), codec}
       end
     else
       {:ok, nil}
