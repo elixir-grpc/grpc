@@ -9,10 +9,12 @@
 
 ### Behavior Changes
 
-  * Both adapters now report `UNIMPLEMENTED` for a second reply to a unary or client-streaming call. They still reset the stream as soon as they detect the extra message. Mint also reports `UNIMPLEMENTED` if a successful call of either kind has no reply.
+  * Both adapters now report `UNIMPLEMENTED` when a successful unary or client-streaming call returns no reply or more than one reply. They still reset the stream as soon as they detect an extra message.
 
 ### Bug Fixes
 
+  * Gun reports `DEADLINE_EXCEEDED` when it processes a server `CANCEL` reset at or after the call deadline, even if its timer has yet to fire.
+  * Gun detects missing final status and incomplete response frames when an HTTP/2 stream ends. A connection failure still returns `UNAVAILABLE`.
   * Mint reports an incomplete response frame at the end of a stream and uses the final trailers when an initial status is followed by data or another status.
 
 ## v1.2.1 - 2026-12-26

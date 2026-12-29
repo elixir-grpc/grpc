@@ -1,6 +1,5 @@
 # Scope: the gRPC and gRPC-Web protocols, which this library implements.
-# Every feature the protocol scope allows is on. Failures are tracked in
-# grpc.skip.txt rather than by switching features off here.
+# Every feature the protocol scope allows is on.
 features:
   versions: [HTTP_VERSION_1, HTTP_VERSION_2]
   protocols: [PROTOCOL_GRPC, PROTOCOL_GRPC_WEB]
