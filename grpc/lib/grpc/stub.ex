@@ -57,7 +57,8 @@ defmodule GRPC.Stub do
       {:ok, reply, %{headers: headers, trailers: trailers}} =
         Greeter.Stub.say_hello(channel, request, return_headers: true)
 
-  On failure it returns `{:error, %GRPC.RPCError{}}`.
+  On failure it returns `{:error, %GRPC.RPCError{}}`. To also get the response
+  metadata of a failed call, see `GRPC.Client.ErrorMetadata`.
 
   ### Server streaming: `rpc :ListReplies, Request, stream(Reply)`
 
@@ -97,8 +98,8 @@ defmodule GRPC.Stub do
   ### Call options
 
   Every generated function takes these options. For streaming requests, pass them
-  to the generated function; `recv/2` also accepts `:timeout`, `:deadline` and
-  `:return_headers`.
+  to the generated function; `recv/2` also accepts `:timeout`, `:deadline`,
+  `:return_headers` and `:return_error_metadata`.
 
     * `:timeout` - request timeout in milliseconds. The default is 10 seconds for
       unary calls and `:infinity` when the request or the reply is streaming.
@@ -106,6 +107,8 @@ defmodule GRPC.Stub do
     * `:metadata` - a map of custom request metadata.
     * `:return_headers` - when `true`, the result carries the response headers and
       trailers, as shown above. Default is `false`.
+    * `:return_error_metadata` - with `return_headers: true`, a failed call also
+      returns its metadata. See `GRPC.Client.ErrorMetadata`. Default is `false`.
     * `:compressor` - the compressor for this call. It overrides the one set in `connect/2`.
     * `:accepted_compressors` - the compressors you accept in the reply, as a list.
     * `:codec` - the codec for this call. It overrides the one set in `connect/2`.
@@ -345,8 +348,8 @@ defmodule GRPC.Stub do
     #{details}
     ## Options
 
-    `:timeout`, `:deadline`, `:metadata`, `:return_headers`, `:compressor`,
-    `:accepted_compressors` and `:codec`. See "Generated functions" in `GRPC.Stub`.
+    `:timeout`, `:deadline`, `:metadata`, `:return_headers`, `:return_error_metadata`,
+    `:compressor`, `:accepted_compressors` and `:codec`. See "Generated functions" in `GRPC.Stub`.
     """
   end
 
@@ -885,6 +888,9 @@ defmodule GRPC.Stub do
     # Ask the adapter for headers only if the caller or an interceptor wants them.
     headers? = caller_asked? or Enum.any?(channel.interceptors, &return_headers?/1)
 
+    # Headers forced for an interceptor must not turn on the caller's error metadata.
+    opts = if caller_asked?, do: opts, else: Keyword.delete(opts, :return_error_metadata)
+
     last = fn %{codec: codec, compressor: compressor} = s, _ ->
       message = codec.encode(request)
       opts = Keyword.put(opts, :compressor, compressor)
@@ -991,6 +997,8 @@ defmodule GRPC.Stub do
       unary call and `:infinity` for a streaming one
     * `:deadline` - when the request is timeout, will override timeout
     * `:return_headers` - when true, headers will be returned.
+    * `:return_error_metadata` - with `:return_headers`, an error from the server is
+      `{:error, error, metadata}`. See `GRPC.Client.ErrorMetadata`.
 
   ## Stream behavior
 
@@ -1041,7 +1049,7 @@ defmodule GRPC.Stub do
 
     opts =
       if recv_interceptors != [] and is_list(opts),
-        do: Keyword.put(opts, :return_headers, true),
+        do: force_return_headers(opts),
         else: opts
 
     try do
@@ -1067,6 +1075,17 @@ defmodule GRPC.Stub do
           end)
           |> strip_headers(streaming_response?(stream), caller_opts)
         end
+    end
+  end
+
+  # Error metadata needs the caller's own `return_headers`, not a forced one.
+  defp force_return_headers(opts) do
+    if opts[:return_headers] do
+      opts
+    else
+      opts
+      |> Keyword.delete(:return_error_metadata)
+      |> Keyword.put(:return_headers, true)
     end
   end
 
@@ -1190,7 +1209,8 @@ defmodule GRPC.Stub do
     :grpc_encoding,
     :metadata,
     :codec,
-    :return_headers
+    :return_headers,
+    :return_error_metadata
   ]
   defp parse_req_opts(opts) when is_list(opts) do
     # Map.new is used so we can keep the last value

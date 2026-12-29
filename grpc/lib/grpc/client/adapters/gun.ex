@@ -362,7 +362,7 @@ if Code.ensure_loaded?(:gun) do
 
     defp handle_fin_response(headers, opts) do
       # Trailers-only response: headers contain trailers, check status
-      with :ok <- parse_trailers(headers) do
+      with :ok <- headers |> parse_trailers(%{}) |> Adapter.scope_error_metadata(opts) do
         if opts[:return_headers] do
           {:ok, [], %{headers: headers}}
         else
@@ -384,7 +384,10 @@ if Code.ensure_loaded?(:gun) do
     defp handle_nofin_response(payload, stream, headers, opts, deadline) do
       # Regular response: fetch body and trailers
       with {:ok, body, trailers} <- recv_body(stream, payload, deadline),
-           {:ok, response, embedded_trailers} <- parse_response(stream, headers, body, trailers) do
+           {:ok, response, embedded_trailers} <-
+             stream
+             |> parse_response(headers, body, trailers)
+             |> Adapter.scope_error_metadata(opts) do
         if opts[:return_headers] do
           all_trailers = Map.merge(trailers, embedded_trailers)
 
@@ -599,6 +602,7 @@ if Code.ensure_loaded?(:gun) do
       state = %{
         payload: payload,
         stream: stream,
+        headers: headers,
         buffer: <<>>,
         fin: false,
         need_more: true,
@@ -777,7 +781,7 @@ if Code.ensure_loaded?(:gun) do
            body,
            trailers
          ) do
-      with :ok <- parse_trailers(trailers),
+      with :ok <- parse_trailers(trailers, headers),
            compressor <- get_compressor(headers, accepted_compressors),
            body <- get_body(codec, body),
            :ok <- GRPC.Client.MessageLimit.check_prefix(body),
@@ -799,7 +803,7 @@ if Code.ensure_loaded?(:gun) do
     defp update_stream_with_trailers(stream, trailers, return_headers?) do
       trailers = GRPC.Transport.HTTP2.decode_headers(trailers)
 
-      case parse_trailers(trailers) do
+      case parse_trailers(trailers, stream.headers) do
         :ok ->
           fin_resp = if return_headers?, do: {:trailers, trailers}
 
@@ -809,11 +813,14 @@ if Code.ensure_loaded?(:gun) do
           |> read_stream()
 
         error ->
+          error = Adapter.scope_error_metadata(error, stream.opts)
           {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
       end
     end
 
-    defp parse_trailers(%{"grpc-status" => grpc_status} = trailers) do
+    # `trailers` is the block with `grpc-status`; `headers` is the block before it,
+    # empty when the response has one block only.
+    defp parse_trailers(%{"grpc-status" => grpc_status} = trailers, headers) do
       status = String.to_integer(grpc_status)
 
       if status == GRPC.Status.ok() do
@@ -827,11 +834,11 @@ if Code.ensure_loaded?(:gun) do
           })
 
         GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
-        {:error, rpc_error}
+        {:error, rpc_error, %GRPC.Client.ErrorMetadata{headers: headers, trailers: trailers}}
       end
     end
 
-    defp parse_trailers(_trailers) do
+    defp parse_trailers(_trailers, _headers) do
       GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
 
       {:error,

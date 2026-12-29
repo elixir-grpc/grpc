@@ -36,6 +36,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     """
 
     alias GRPC.Channel
+    alias GRPC.Client.Adapter
     alias GRPC.Client.Adapters.Mint.ConnectionProcess
     alias GRPC.Client.Adapters.Mint.StreamResponseProcess
     alias GRPC.Credential
@@ -310,6 +311,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         pid
         |> StreamResponseProcess.build_stream(produce_trailers?, call_timeout(grpc_stream))
         |> Stream.map(&deadline_error(&1, grpc_stream, pid))
+        |> Stream.map(&error_result(&1, opts))
 
       headers_or_error = Enum.at(stream, 0)
       # if this check fails then an error tuple will be returned
@@ -346,6 +348,10 @@ if Code.ensure_loaded?(Mint.HTTP) do
         :error ->
           {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Missing reply message")}
 
+        {:error, {%GRPC.RPCError{}, _metadata} = error} ->
+          GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
+          error_result({:error, error}, opts)
+
         {:error, :deadline_exceeded} ->
           give_up_on_request(stream, pid)
           GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :deadline)
@@ -373,6 +379,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp deadline_error(response, _stream, _pid), do: response
+
+    defp error_result({:error, {%GRPC.RPCError{} = error, metadata}}, opts),
+      do: Adapter.scope_error_metadata({:error, error, metadata}, opts)
+
+    defp error_result(response, _opts), do: response
 
     defp call_timeout(%{payload: %{deadline: deadline}}) when is_integer(deadline),
       do: {:deadline, deadline}

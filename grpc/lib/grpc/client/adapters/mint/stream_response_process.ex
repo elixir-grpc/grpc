@@ -24,6 +24,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   use GenServer
 
   alias GRPC.Client.Adapter
+  alias GRPC.Client.ErrorMetadata
 
   def start_link(stream, send_headers_or_trailers?, deadline) do
     GenServer.start_link(__MODULE__, {stream, send_headers_or_trailers?, deadline})
@@ -121,6 +122,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       grpc_status: :awaiting_headers,
       from: nil,
       compressor: nil,
+      headers: %{},
       failed: false,
       frames: unary_frames(stream)
     }
@@ -365,18 +367,28 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
     case headers["grpc-status"] do
       nil when type == :headers and state.grpc_status == :awaiting_headers ->
-        {{type, headers}, %{state | grpc_status: :pending}}
+        {{type, headers}, %{state | grpc_status: :pending, headers: headers}}
 
       nil ->
         {{type, headers}, state}
 
       status ->
-        response = get_headers_response(headers, type, String.to_integer(status))
+        response =
+          headers
+          |> get_headers_response(type, String.to_integer(status))
+          |> put_metadata(state.headers, headers, state.send_headers_or_trailers)
 
         status_state =
           case response do
             {:headers, _} -> :initial_ok
             _ -> :received
+          end
+
+        # An OK status in the first block may not be the final one (see `:initial_ok`).
+        state =
+          case response do
+            {:headers, initial} -> %{state | headers: initial}
+            _ -> state
           end
 
         {response, Map.put(state, :grpc_status, status_state)}
@@ -397,6 +409,13 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       {:error, rpc_error}
     end
   end
+
+  # The item keeps two elements, because consumers read the responses as a
+  # keyword list.
+  defp put_metadata({:error, error}, headers, trailers, true = _keep?),
+    do: {:error, {error, %ErrorMetadata{headers: headers, trailers: trailers}}}
+
+  defp put_metadata(response, _headers, _trailers, _keep?), do: response
 
   defp update_compressor({:headers, headers}, state) do
     compressor = get_compressor(headers["grpc-encoding"], state.grpc_stream.accepted_compressors)

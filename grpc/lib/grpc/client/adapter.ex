@@ -56,6 +56,23 @@ defmodule GRPC.Client.Adapter do
     _ -> {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Failed to decode response")}
   end
 
+  # An error the server reported keeps its metadata beside it, not in
+  # `GRPC.RPCError`, so the client works with any `grpc_core` it depends on.
+  # Both options are needed: callers that pass `return_headers: true` alone
+  # match `{:error, error}`.
+  @doc false
+  @spec scope_error_metadata(result, keyword()) :: result | {:error, GRPC.RPCError.t()}
+        when result: term()
+  def scope_error_metadata({:error, error, %GRPC.Client.ErrorMetadata{}} = result, opts) do
+    if opts[:return_headers] && opts[:return_error_metadata] do
+      result
+    else
+      {:error, error}
+    end
+  end
+
+  def scope_error_metadata(result, _opts), do: result
+
   # Calls an adapter's connection process without leaking the request in the exit.
   #
   # When `GenServer.call/3` exits (the connection process is busy past the call
