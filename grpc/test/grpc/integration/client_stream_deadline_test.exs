@@ -37,6 +37,20 @@ defmodule GRPC.Integration.ClientStreamDeadlineTest do
     end
   end
 
+  for adapter <- [Gun, Mint] do
+    test "#{inspect(adapter)} client stream honors a receive-only timeout" do
+      channel = connect(unquote(adapter), %Routeguide.RouteSummary{point_count: 1})
+      stream = Routeguide.RouteGuide.Stub.record_route(channel)
+      stream = GRPC.Stub.send_request(stream, %Routeguide.Point{}, end_stream: true)
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, %GRPC.RPCError{status: @deadline_exceeded}} =
+               GRPC.Stub.recv(stream, timeout: 300)
+
+      assert System.monotonic_time(:millisecond) - started < 1_200
+    end
+  end
+
   defp call(:server_stream, channel, opts) do
     Routeguide.RouteGuide.Stub.list_features(channel, %Routeguide.Rectangle{}, opts)
   end
