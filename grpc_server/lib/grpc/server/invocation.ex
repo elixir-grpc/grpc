@@ -32,8 +32,7 @@ defmodule GRPC.Server.Invocation do
       worker: nil,
       monitor: nil,
       result: nil,
-      timer: nil,
-      reaper: nil
+      timer: nil
     }
 
     try do
@@ -89,6 +88,8 @@ defmodule GRPC.Server.Invocation do
 
     {worker, monitor} =
       spawn_monitor(fn ->
+        watch_owner(owner, self(), result)
+
         receive do
           {^result, :go} -> :ok
         end
@@ -99,26 +100,27 @@ defmodule GRPC.Server.Invocation do
         send(requests, {requests, :result, result, execute.(stream)})
       end)
 
-    # Kills the worker if the owner dies, which the owner cannot do itself. The
-    # worker only starts once the reaper watches both.
-    reaper =
-      spawn(fn ->
-        owner_monitor = Process.monitor(owner)
-        worker_monitor = Process.monitor(worker)
-        send(worker, {result, :go})
-
-        receive do
-          {:DOWN, ^owner_monitor, _, _, _} -> Process.exit(worker, :kill)
-          {:DOWN, ^worker_monitor, _, _, _} -> :ok
-        end
-      end)
-
     timer =
       if call.deadline do
         Process.send_after(owner, {requests, :deadline}, call.deadline, abs: true)
       end
 
-    %{call | worker: worker, monitor: monitor, result: result, timer: timer, reaper: reaper}
+    %{call | worker: worker, monitor: monitor, result: result, timer: timer}
+  end
+
+  # The worker starts the watcher so it can still be stopped if the owner dies
+  # immediately after spawning it. The handler waits until both monitors are set.
+  defp watch_owner(owner, worker, result) do
+    spawn(fn ->
+      owner_monitor = Process.monitor(owner)
+      worker_monitor = Process.monitor(worker)
+      send(worker, {result, :go})
+
+      receive do
+        {:DOWN, ^owner_monitor, _, _, _} -> Process.exit(worker, :kill)
+        {:DOWN, ^worker_monitor, _, _, _} -> :ok
+      end
+    end)
   end
 
   # Whatever goes wrong in the loop, the worker must not be left running: the

@@ -30,9 +30,9 @@ defmodule GRPC.Server.InvokeTest do
 
     def unary(%{text: "crash"}, _stream), do: raise("boom")
 
-    def unary(%{text: "block"}, _stream) do
+    def unary(%{text: "block"}, stream) do
       linked = spawn_link(fn -> Process.sleep(:infinity) end)
-      send(InvokeTest.test_pid(), {:blocked, self(), linked})
+      send(stream.local, {:blocked, self(), linked})
       Process.sleep(:infinity)
     end
 
@@ -230,7 +230,7 @@ defmodule GRPC.Server.InvokeTest do
   defp context(extra \\ []) do
     {on_send, extra} = Keyword.pop(extra, :on_send, fn _ -> :ok end)
     state = %{test: self(), events: 0, on_send: on_send}
-    struct!(Context, [transport: Transport, state: state] ++ extra)
+    struct!(Context, [transport: Transport, state: state, local: self()] ++ extra)
   end
 
   defp invoke(target, method, request, context \\ context()) do
@@ -255,17 +255,6 @@ defmodule GRPC.Server.InvokeTest do
       {:interceptor, name} -> [name | interceptor_calls()]
     after
       0 -> []
-    end
-  end
-
-  defp wait_for_worker(owner) do
-    case Process.info(owner, :monitors) do
-      {:monitors, [process: worker]} ->
-        worker
-
-      _ ->
-        Process.sleep(1)
-        wait_for_worker(owner)
     end
   end
 
@@ -495,7 +484,6 @@ defmodule GRPC.Server.InvokeTest do
       assert {:error, %RPCError{status: 4}, _state} =
                invoke(Server, "Unary", %Message{text: "block"}, context)
 
-      # `handle_info/2` took the handler's report, so look at what it left.
       assert [{:headers, _}, {:finish, {:error, _}, _}] = events()
     end
 
@@ -527,15 +515,15 @@ defmodule GRPC.Server.InvokeTest do
         {owner, log} =
           with_log(fn ->
             owner = spawn_link(fn -> report_blocked_call(test, context) end)
-            worker = wait_for_worker(owner)
-            monitors = Enum.map([worker | wait_for_link(worker)], &Process.monitor/1)
+            assert_receive {:blocked, worker, linked}, 1_000
+            monitors = Enum.map([worker, linked], &Process.monitor/1)
 
             send(owner, unquote(message))
 
-            assert_receive {:result, {:error, %RPCError{status: unquote(status)}, _state}}
+            assert_receive {:result, {:error, %RPCError{status: unquote(status)}, _state}}, 1_000
 
             for monitor <- monitors do
-              assert_receive {:DOWN, ^monitor, _, _, _}
+              assert_receive {:DOWN, ^monitor, _, _, _}, 1_000
             end
 
             owner
@@ -565,11 +553,13 @@ defmodule GRPC.Server.InvokeTest do
     test "the handler dies with the process that called invoke" do
       context = context()
       owner = spawn(fn -> invoke(Server, "Unary", %Message{text: "block"}, context) end)
-      worker = wait_for_worker(owner)
+      assert_receive {:blocked, worker, linked}, 1_000
 
-      monitor = Process.monitor(worker)
+      worker_monitor = Process.monitor(worker)
+      linked_monitor = Process.monitor(linked)
       Process.exit(owner, :kill)
-      assert_receive {:DOWN, ^monitor, _, _, :killed}
+      assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}, 1_000
+      assert_receive {:DOWN, ^linked_monitor, :process, ^linked, :killed}, 1_000
     end
 
     test "a process that outlives the call cannot write, and exits" do
@@ -631,17 +621,6 @@ defmodule GRPC.Server.InvokeTest do
   defp report_blocked_call(test, context) do
     send(test, {:result, invoke(Server, "Unary", %Message{text: "block"}, context)})
     Process.sleep(:infinity)
-  end
-
-  defp wait_for_link(worker) do
-    case Process.info(worker, :links) do
-      {:links, []} ->
-        Process.sleep(1)
-        wait_for_link(worker)
-
-      {:links, links} ->
-        links
-    end
   end
 
   defp invoke_logged(method, request) do
