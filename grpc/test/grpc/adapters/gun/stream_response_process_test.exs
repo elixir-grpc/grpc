@@ -98,6 +98,46 @@ defmodule GRPC.Client.Adapters.Gun.StreamResponseProcessTest do
     assert_receive {:DOWN, ^monitor_ref, :process, ^pid, :normal}, 500
   end
 
+  test "a CANCEL reset at the deadline is a timeout even if the timer is still pending" do
+    {:ok, pid} = StreamResponseProcess.start_link()
+    monitor = Process.monitor(pid)
+    stream_ref = make_ref()
+    deadline = deadline_after(-1)
+    # Put the deadline in the past without delivering the timer message yet.
+    :sys.replace_state(pid, fn state -> %{state | deadline: deadline} end)
+
+    send(pid, {:gun_error, self(), stream_ref, {:stream_error, :cancel, :reset}})
+
+    stream = %GRPC.Client.Stream{
+      payload: %{response_pid: pid, deadline: deadline},
+      server_stream: false
+    }
+
+    assert {:error, %GRPC.RPCError{status: 4}} = GRPC.Client.Adapters.Gun.receive_data(stream, [])
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 500
+  end
+
+  test "a CANCEL reset before the deadline stays a stream error even if read late" do
+    {:ok, pid} = StreamResponseProcess.start_link()
+    stream_ref = make_ref()
+    :ok = StreamResponseProcess.track(pid, self(), stream_ref, deadline_after(5_000))
+    reset = {:stream_error, :cancel, :reset}
+    send(pid, {:gun_error, self(), stream_ref, reset})
+    assert_queued(pid, 1)
+
+    assert {:error, {:stream_error, ^reset}} =
+             StreamResponseProcess.await(pid, deadline_after(-1))
+  end
+
+  test "an unrelated reset is not a timeout even after the deadline" do
+    {:ok, pid} = StreamResponseProcess.start_link()
+    deadline = deadline_after(-1)
+    :sys.replace_state(pid, fn state -> %{state | deadline: deadline} end)
+    reset = {:stream_error, :refused_stream, :reset}
+    send(pid, {:gun_error, self(), make_ref(), reset})
+    assert {:error, {:stream_error, ^reset}} = StreamResponseProcess.await(pid, deadline)
+  end
+
   test "uses one deadline across response phases" do
     {:ok, pid} = StreamResponseProcess.start_link()
     stream_ref = make_ref()
