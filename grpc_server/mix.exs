@@ -33,8 +33,8 @@ defmodule GRPC.Server.MixProject do
 
   defp deps do
     [
-      # {:grpc_core, path: "../grpc_core"},
-      {:grpc_core, "~> 1.2.0"},
+      {:grpc_core, path: "../grpc_core"},
+      {:grpc, path: "../grpc", only: :test},
       {:protobuf, "~> 0.17"},
       {:cowboy, "~> 2.14"},
       {:cowlib, "~> 2.21"},
