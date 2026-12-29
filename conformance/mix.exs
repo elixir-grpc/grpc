@@ -68,7 +68,7 @@ defmodule Mix.Tasks.Compile.ConformanceProto do
     request =
       struct!(Google.Protobuf.Compiler.CodeGeneratorRequest,
         file_to_generate: @protos,
-        proto_file: Enum.map(set.file, &with_method_options/1)
+        proto_file: set.file
       )
 
     for generator <- [Protobuf.Protoc.CLI, GRPC.Protoc.CLI],
@@ -77,19 +77,6 @@ defmodule Mix.Tasks.Compile.ConformanceProto do
       File.mkdir_p!(Path.dirname(path))
       File.write!(path, file.content)
     end
-  end
-
-  # GRPC.Protoc.Generator.Service raises on a method without options, which is what protoc
-  # sends for most methods.
-  defp with_method_options(file) do
-    services =
-      for service <- file.service do
-        empty = struct!(Google.Protobuf.MethodOptions)
-        methods = Enum.map(service.method, &%{&1 | options: &1.options || empty})
-        %{service | method: methods}
-      end
-
-    %{file | service: services}
   end
 
   # A plugin talks over standard input and output, so give it a device in memory.

@@ -3,6 +3,7 @@ defmodule GRPC.Protoc.Generator.ServiceTest do
 
   alias GRPC.Protoc.CLI
   alias GRPC.Protoc.Generator.Service
+  alias Google.Protobuf.MethodOptions
   alias Protobuf.Protoc.Context
 
   describe "generate/2" do
@@ -22,6 +23,67 @@ defmodule GRPC.Protoc.Generator.ServiceTest do
       assert content =~ "defmodule Helloworld.Greeter.Service do"
       refute content =~ "defmodule Helloworld.Greeter.Stub do"
       refute content =~ "use GRPC.Stub"
+    end
+
+    test "preserves idempotency with and without extensions and accepts absent options" do
+      [method] = service().method
+      extension = %Google.Api.HttpRule{pattern: {:get, "/v1/hello"}}
+      extensions = %{{Google.Api.PbExtension, :http} => extension}
+
+      methods = [
+        %{method | name: "Read", options: %MethodOptions{idempotency_level: :NO_SIDE_EFFECTS}},
+        %{method | name: "Write", options: %MethodOptions{idempotency_level: :IDEMPOTENT}},
+        %{
+          method
+          | name: "Transcode",
+            options: %MethodOptions{
+              idempotency_level: :NO_SIDE_EFFECTS,
+              __pb_extensions__: extensions
+            }
+        },
+        %{method | name: "Default", options: %MethodOptions{}},
+        %{method | name: "Absent", options: nil}
+      ]
+
+      {_module, content} =
+        Service.generate(context(), %{service() | name: "Options", method: methods})
+
+      [{generated, _}, {stub, _}] = Code.compile_string(content)
+      descriptor = GRPC.Service.descriptor(generated)
+      assert descriptor.name == "helloworld.Options"
+
+      assert descriptor.methods["/helloworld.Options/Read"] == %{
+               name: "Read",
+               request: Helloworld.HelloRequest,
+               response: Helloworld.HelloReply,
+               grpc_type: :unary,
+               idempotency_level: :NO_SIDE_EFFECTS
+             }
+
+      assert descriptor.methods["/helloworld.Options/Write"].idempotency_level == :IDEMPOTENT
+
+      assert descriptor.methods["/helloworld.Options/Transcode"].idempotency_level ==
+               :NO_SIDE_EFFECTS
+
+      assert descriptor.methods["/helloworld.Options/Default"].idempotency_level ==
+               :IDEMPOTENCY_UNKNOWN
+
+      assert descriptor.methods["/helloworld.Options/Absent"].idempotency_level ==
+               :IDEMPOTENCY_UNKNOWN
+
+      functions = stub.__info__(:functions)
+      assert {:read, 2} in functions
+      assert {:absent, 2} in functions
+
+      [_, _, transcode, default, absent] = generated.__rpc_calls__()
+
+      assert GRPC.Service.rpc_options(transcode, :http) == %{
+               type: Google.Api.PbExtension,
+               value: extension
+             }
+
+      assert GRPC.Service.rpc_options(default) == %{}
+      assert GRPC.Service.rpc_options(absent) == %{}
     end
   end
 
