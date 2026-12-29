@@ -1,0 +1,19 @@
+---
+name: Conformance tools
+description: Puts the pinned, checksum-verified connectconformance runner and protoc on PATH.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache release archives
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/conformance-tools/downloads
+        key: conformance-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/conformance-tools/install.sh') }}
+    - name: Install runner and protoc
+      shell: bash
+      run: |
+        root="$RUNNER_TEMP/conformance-tools"
+        "$GITHUB_ACTION_PATH/install.sh" "$root"
+        echo "$root/bin" >> "$GITHUB_PATH"
+        echo "CONNECTCONFORMANCE_RUNNER=$root/bin/connectconformance" >> "$GITHUB_ENV"

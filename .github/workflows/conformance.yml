@@ -1,0 +1,75 @@
+---
+name: Conformance
+
+'on':
+  pull_request:
+    branches:
+      - "**"
+  push:
+    branches:
+      - master
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server (gRPC, gRPC-Web)
+            config: config/grpc.yaml
+            adapter: mint
+            log: server
+          - name: Client gRPC, Mint adapter
+            config: config/client.yaml
+            adapter: mint
+            log: client-grpc-mint
+          - name: Client gRPC, Gun adapter
+            config: config/client.yaml
+            adapter: gun
+            log: client-grpc-gun
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        id: beam
+        with:
+          otp-version: 28.x
+          elixir-version: 1.20.x
+      - uses: ./.github/actions/conformance-tools
+      # The first part of the key covers what decides the dependencies, the second the sources
+      # compiled into the build. A partial match restores the former and Mix rebuilds the rest.
+      - name: Retrieve dependencies and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            conformance/deps
+            conformance/_build
+          key: >-
+            v2-conformance-${{ runner.os }}-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-elixir${{
+            steps.beam.outputs.elixir-version }}-${{ hashFiles('conformance/mix.lock', 'conformance/mix.exs',
+            'grpc/mix.exs', 'grpc_server/mix.exs', 'grpc_core/mix.exs', '.github/actions/conformance-tools/install.sh')
+            }}-${{ hashFiles('conformance/lib/**', 'conformance/config/**', 'conformance/proto/**', 'grpc/lib/**',
+            'grpc_server/lib/**', 'grpc_server/src/**', 'grpc_server/priv/**', 'grpc_core/lib/**') }}
+          restore-keys: >-
+            v2-conformance-${{ runner.os }}-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-elixir${{
+            steps.beam.outputs.elixir-version }}-${{ hashFiles('conformance/mix.lock', 'conformance/mix.exs',
+            'grpc/mix.exs', 'grpc_server/mix.exs', 'grpc_core/mix.exs', '.github/actions/conformance-tools/install.sh')
+            }}-
+      - name: Run conformance suite
+        env:
+          CLIENT_ADAPTER: ${{ matrix.adapter }}
+          # Keeps the bytes each client or server read and wrote, so a failure has evidence.
+          CONFORMANCE_CAPTURE_DIR: ${{ github.workspace }}/conformance/logs/capture
+        run: |
+          mkdir -p logs
+          ./run.sh ${{ matrix.config }} 2>&1 | tee logs/${{ matrix.log }}.log
+        shell: bash
+        working-directory: ./conformance
+      - name: Upload runner logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-logs-${{ matrix.log }}
+          path: conformance/logs/
+          if-no-files-found: ignore

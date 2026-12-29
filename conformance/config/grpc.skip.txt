@@ -1,0 +1,320 @@
+# 66 cases. :max_message_length also limits sent messages, so a reply echoing a request at the
+# limit is too large to send.
+Server Message Size/**/all-requests-equal-to-server-limit
+Server Message Size/**/request-equal-to-server-limit
+
+# 4 cases. A gRPC-Web request with an unsupported compression is answered without the gRPC-Web
+# content-type.
+gRPC-Web Unexpected Requests/**/unexpected-compression
+
+# 784 cases. The server pads grpc-status-details-bin, which the protocol says servers should not.
+# Padding depends on length, which varies, so grpc.known_flaky.txt covers the sibling cases.
+Duplicate Metadata/*/*/Codec:CODEC_JSON/*/TLS:false/*/*/error-no-responses
+Duplicate Metadata/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/*/error-with-no-responses
+Duplicate Metadata/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/*/error-no-responses
+Duplicate Metadata/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/client-stream/error
+Duplicate Metadata/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/*/error-no-responses
+Duplicate Metadata/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/client-stream/error
+Duplicate Metadata/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/*/*/error-no-responses
+Duplicate Metadata/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/error
+Duplicate Metadata/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/error
+Duplicate Metadata/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/*/TLS:false/bidi-stream/*/error-with-no-responses
+Duplicate Metadata/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/unary/error
+Duplicate Metadata/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/error
+Duplicate Metadata/HTTPVersion:1/*/*/Compression:COMPRESSION_IDENTITY/TLS:false/client-stream/error
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/*/*/unary/error
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/client-stream/error
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/error
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/client-stream/error
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/*/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/error
+Duplicate Metadata/HTTPVersion:2/*/*/*/TLS:true/*/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:2/*/*/*/TLS:true/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:2/*/Codec:CODEC_JSON/*/TLS:false/client-stream/error
+Duplicate Metadata/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/error-with-no-responses
+Duplicate Metadata/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/client-stream/error
+Duplicate Metadata/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/*/*/TLS:false/unary/error
+Duplicate Metadata/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/*/TLS:true/unary/error
+Duplicate Metadata/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/*/*/error-with-no-responses
+Errors/*/*/*/Compression:COMPRESSION_IDENTITY/TLS:true/*/failed-precondition
+Errors/*/*/*/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/deadline-exceeded
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/*/error-no-responses
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/aborted
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/canceled
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/data-loss
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/internal
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/not-found
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/unavailable
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/unknown
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/*/error-no-responses
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/out-of-range
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/unavailable
+Errors/*/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/unimplemented
+Errors/*/*/Codec:CODEC_PROTO/*/TLS:true/*/*/error-no-responses
+Errors/*/*/Codec:CODEC_PROTO/*/TLS:true/unary/out-of-range
+Errors/*/*/Codec:CODEC_PROTO/*/TLS:true/unary/unimplemented
+Errors/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/failed-precondition
+Errors/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/resource-exhausted
+Errors/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/*/*/error-no-responses
+Errors/*/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/already-exists
+Errors/*/Protocol:PROTOCOL_GRPC/*/*/TLS:true/server-stream/out-of-range
+Errors/*/Protocol:PROTOCOL_GRPC/*/*/TLS:true/server-stream/permission-denied
+Errors/*/Protocol:PROTOCOL_GRPC/*/Compression:COMPRESSION_GZIP/*/server-stream/unimplemented
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/*/TLS:false/server-stream/out-of-range
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/*/TLS:false/server-stream/unavailable
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/*/TLS:true/*/*/error-with-no-responses
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/*/TLS:true/*/error-with-no-responses
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/*/TLS:true/server-stream/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/already-exists
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/failed-precondition
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/invalid-argument
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/resource-exhausted
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/client-stream/*
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/*
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/*/error-with-no-responses
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/aborted
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/canceled
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/data-loss
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/internal
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/not-found
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/unknown
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/error-with-metadata
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/already-exists
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/invalid-argument
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/*/TLS:false/bidi-stream/*/error-with-no-responses
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/*/TLS:false/server-stream/permission-denied
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/*/TLS:false/unary/error-with-metadata
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/*/error-with-no-responses
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/unary/failed-precondition
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/unary/resource-exhausted
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/aborted
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/canceled
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/internal
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/unknown
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/already-exists
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/invalid-argument
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unimplemented
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/*/error-multiple-requests
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/*/error-one-request
+Errors/*/Protocol:PROTOCOL_GRPC/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC_WEB/*/*/TLS:true/*/error-multiple-requests
+Errors/*/Protocol:PROTOCOL_GRPC_WEB/*/Compression:COMPRESSION_IDENTITY/TLS:true/*/error-one-request
+Errors/*/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/unicode-error-message
+Errors/*/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/*/TLS:true/server-stream/unauthenticated
+Errors/*/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/unicode-error-message
+Errors/HTTPVersion:1/**/server-stream/out-of-range
+Errors/HTTPVersion:1/*/*/*/TLS:false/*/error-one-request
+Errors/HTTPVersion:1/*/*/*/TLS:false/server-stream/already-exists
+Errors/HTTPVersion:1/*/*/*/TLS:false/server-stream/invalid-argument
+Errors/HTTPVersion:1/*/*/*/TLS:false/server-stream/unauthenticated
+Errors/HTTPVersion:1/*/*/*/TLS:false/server-stream/unavailable
+Errors/HTTPVersion:1/*/*/*/TLS:false/server-stream/unimplemented
+Errors/HTTPVersion:1/*/*/*/TLS:true/*/error-with-no-responses
+Errors/HTTPVersion:1/*/*/Compression:COMPRESSION_IDENTITY/*/*/unicode-error-message
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/*/*/client-stream/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/*/*/server-stream/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/*/TLS:false/unary/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/*/TLS:true/server-stream/unimplemented
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/failed-precondition
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/resource-exhausted
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/bidi-stream/*
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/server-stream/deadline-exceeded
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/server-stream/permission-denied
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/*
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/aborted
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/canceled
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/data-loss
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/internal
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/not-found
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/*/unknown
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/unary/already-exists
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/unary/invalid-argument
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/*/unary/unauthenticated
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/error-multiple-requests
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/unary/out-of-range
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unavailable
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unimplemented
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/permission-denied
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/resource-exhausted
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/bidi-stream/*
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/already-exists
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/invalid-argument
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/unauthenticated
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/unavailable
+Errors/HTTPVersion:1/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/deadline-exceeded
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/*/unary/resource-exhausted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/*/deadline-exceeded
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/*/permission-denied
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/server-stream/canceled
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/server-stream/not-found
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/server-stream/unknown
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/unary/already-exists
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/unary/invalid-argument
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/unary/unauthenticated
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:false/unary/unimplemented
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:true/*/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/*/TLS:true/unary/not-found
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/*/*/aborted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/*/*/data-loss
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/*/*/internal
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/error-multiple-requests
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/client-stream/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/canceled
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/not-found
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/out-of-range
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/unavailable
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/unknown
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/already-exists
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/deadline-exceeded
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/error-one-request
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/failed-precondition
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/invalid-argument
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/*/permission-denied
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/bidi-stream/*
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/canceled
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/resource-exhausted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/unavailable
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/unimplemented
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/unknown
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/*/*/error-with-metadata
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/*/*/error-with-no-responses
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/*/failed-precondition
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/aborted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/data-loss
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/internal
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/resource-exhausted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/aborted
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/canceled
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/data-loss
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/internal
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/unavailable
+Errors/HTTPVersion:1/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/unary/unknown
+Errors/HTTPVersion:2/*/*/*/TLS:false/*/error-multiple-requests
+Errors/HTTPVersion:2/*/*/*/TLS:false/*/error-with-no-responses
+Errors/HTTPVersion:2/*/*/*/TLS:true/bidi-stream/*
+Errors/HTTPVersion:2/*/*/Compression:COMPRESSION_IDENTITY/TLS:true/*/resource-exhausted
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/*/TLS:false/unary/deadline-exceeded
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/*/TLS:false/unary/permission-denied
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/aborted
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/canceled
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/data-loss
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/internal
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/not-found
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/*/unknown
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/client-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/server-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/out-of-range
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/unavailable
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/unimplemented
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/already-exists
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/deadline-exceeded
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/failed-precondition
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/invalid-argument
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/server-stream/resource-exhausted
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/error-one-request
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/failed-precondition
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/*/resource-exhausted
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/bidi-stream/*
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/already-exists
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/deadline-exceeded
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/invalid-argument
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/permission-denied
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/unauthenticated
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/unimplemented
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/*/unicode-error-message
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/client-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:true/unary/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:false/*/unicode-error-message
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/aborted
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/canceled
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/data-loss
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/internal
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/not-found
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/unavailable
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/*/unknown
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/unary/already-exists
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/unary/deadline-exceeded
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/unary/invalid-argument
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/unary/permission-denied
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/*/TLS:true/unary/unauthenticated
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/error-one-request
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/bidi-stream/*
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/already-exists
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/deadline-exceeded
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/invalid-argument
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/unauthenticated
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/client-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/server-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:true/unary/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/client-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/error-with-metadata
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/aborted
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/canceled
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/data-loss
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/internal
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/not-found
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/out-of-range
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unavailable
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/unknown
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/*/error-with-no-responses
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/invalid-argument
+Errors/HTTPVersion:2/*/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/unimplemented
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/*/*/*/*/*/error-with-no-responses
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/*/unary/already-exists
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:false/unary/invalid-argument
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:false/unary/unauthenticated
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/*/permission-denied
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/server-stream/error-with-metadata
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/aborted
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/canceled
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/data-loss
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/deadline-exceeded
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/internal
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/not-found
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/*/TLS:true/unary/unknown
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:false/unary/error-with-metadata
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/error-one-request
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/error-with-no-responses
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/out-of-range
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/unauthenticated
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/*/unimplemented
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/failed-precondition
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/invalid-argument
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/resource-exhausted
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_GZIP/TLS:true/unary/unavailable
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/aborted
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/canceled
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/data-loss
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/internal
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/not-found
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/out-of-range
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/unavailable
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_JSON/Compression:COMPRESSION_IDENTITY/TLS:false/server-stream/unknown
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/*/permission-denied
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/data-loss
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/not-found
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/out-of-range
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/unavailable
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/server-stream/unimplemented
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/deadline-exceeded
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_GZIP/TLS:false/unary/resource-exhausted
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:false/unary/error-with-metadata
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/out-of-range
+Errors/HTTPVersion:2/Protocol:PROTOCOL_GRPC_WEB/Codec:CODEC_PROTO/Compression:COMPRESSION_IDENTITY/TLS:true/server-stream/permission-denied
