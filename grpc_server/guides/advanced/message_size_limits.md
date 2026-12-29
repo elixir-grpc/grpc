@@ -7,6 +7,7 @@ says which limit it hit.
 | Option | Where to set it | Default | Applies to |
 |--------|-----------------|---------|------------|
 | `:max_message_length` | `config :grpc, max_message_length: bytes` | 2 GiB (`2_147_483_648`) | One message, sent or received |
+| `:server_max_receive_message_length` | `config :grpc, server_max_receive_message_length: bytes` | not set | One message the server receives |
 | `:max_body_size` | `GRPC.Server.Supervisor` option | 4 MiB (`4_194_304`) | The whole request body of one call |
 | `:max_decompressed_message_length` | `config :grpc, max_decompressed_message_length: bytes` | 4 MiB | One message after gzip decompression |
 
@@ -34,6 +35,20 @@ at run time. It applies in both directions:
 
 The setting is global to the node. A node that runs a client and a server applies
 the same limit to both. Compressed messages count by their size on the wire.
+
+## `:server_max_receive_message_length`
+
+Set it to accept smaller requests than the replies the server may send:
+
+```elixir
+config :grpc, server_max_receive_message_length: 1024 * 1024
+```
+
+It can only tighten the limit: the server receives messages up to the smaller of this
+setting and `:max_message_length`. `:max_message_length` alone still limits the
+replies, and everything a client sends or receives. Unlike `:max_message_length`,
+this setting applies to a compressed message twice: to its size on the wire and to
+its size after decompression. It does not apply to transcoded JSON requests.
 
 ## `:max_body_size`
 

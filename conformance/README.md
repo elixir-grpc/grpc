@@ -81,13 +81,12 @@ Measured with connectconformance v1.0.9 on OTP 28 and Elixir 1.20:
 
 | Run | Cases | Skipped | Run | of which may fail |
 | --- | ---: | ---: | ---: | ---: |
-| Server, `config/grpc.yaml` | 2220 | 66 | 2154 | 0 |
+| Server, `config/grpc.yaml` | 2220 | 0 | 2220 | 0 |
 | Client, `config/client.yaml`, Mint | 1092 | 302 | 790 | 0 |
 | Client, `config/client.yaml`, Gun | 1092 | 318 | 774 | 0 |
 
 | Why | Server | Mint | Gun |
 | --- | ---: | ---: | ---: |
-| `:max_message_length` also limits sent messages | 66 | | |
 | `GRPC.RPCError` carries no headers or trailers | | 120 | 120 |
 | Headers and trailers are maps: one value per repeated name | | 120 | 120 |
 | No way to cancel a unary or server-streaming call | | 30 | 30 |

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Enhancements
+
+  * `config :grpc, server_max_receive_message_length: bytes` lowers the limit on the messages a server receives without lowering it for replies. The server receives messages up to the smaller of this setting and `:max_message_length`. A compressed request message must be within it both on the wire and after decompression. When it is not set, nothing changes.
+
 ## v1.2.0 - 2026-12-26
 
 ### Behavior Changes
