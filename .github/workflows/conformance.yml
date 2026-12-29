@@ -1,0 +1,152 @@
+---
+name: Conformance
+
+'on':
+  pull_request:
+    branches:
+      - "**"
+  push:
+    branches:
+      - "**"
+
+jobs:
+  detect-changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.changes.outputs.server }}
+      mint: ${{ steps.changes.outputs.mint }}
+      gun: ${{ steps.changes.outputs.gun }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select suites by changed paths
+        id: changes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # Every suite runs when there is no base to compare with.
+        run: |
+          server=false mint=false gun=false base=""
+          if [ "$EVENT" = pull_request ]; then
+            head=$PR_HEAD
+            base=$(git merge-base "$PR_BASE" "$head") || base=""
+          else
+            head=$AFTER
+            if [[ $BEFORE =~ ^0+$ ]]; then
+              # A new branch is compared with where it left the default branch.
+              if [ "$REF_NAME" != "$DEFAULT_BRANCH" ]; then
+                base=$(git merge-base "origin/$DEFAULT_BRANCH" "$head") || base=""
+              fi
+            elif git cat-file -e "$BEFORE^{commit}"; then
+              base=$BEFORE
+            fi
+          fi
+
+          if [ -n "$base" ] && files=$(git -c core.quotePath=false diff --name-only --no-renames "$base" "$head"); then
+            while IFS= read -r file; do
+              case $file in
+                conformance/*.md) ;;
+                grpc/* | conformance/bin/client | conformance/config/client.yaml | \
+                  conformance/lib/conformance/client.ex | conformance/lib/conformance/client/*)
+                  mint=true gun=true ;;
+                conformance/config/client.mint.*) mint=true ;;
+                conformance/config/client.gun.*) gun=true ;;
+                grpc_server/* | conformance/bin/server | conformance/config/grpc.* | \
+                  conformance/lib/conformance/main.ex | conformance/lib/conformance/endpoint.ex | \
+                  conformance/lib/conformance/service.ex | conformance/lib/conformance/request_info.ex)
+                  server=true ;;
+                grpc_core/* | conformance/* | .github/actions/conformance-tools/* | .github/workflows/conformance.yml)
+                  server=true mint=true gun=true ;;
+              esac
+            done <<< "$files"
+          else
+            server=true mint=true gun=true
+          fi
+
+          printf 'server=%s\nmint=%s\ngun=%s\n' "$server" "$mint" "$gun" | tee -a "$GITHUB_OUTPUT"
+
+  conformance:
+    needs: detect-changes
+    # Every matrix job reports a check. An unselected one stops before the setup, and a failed
+    # detection selects them all.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server (gRPC, gRPC-Web)
+            config: config/grpc.yaml
+            adapter: mint
+            log: server
+            suite: server
+          - name: Client gRPC, Mint adapter
+            config: config/client.yaml
+            adapter: mint
+            log: client-grpc-mint
+            suite: mint
+          - name: Client gRPC, Gun adapter
+            config: config/client.yaml
+            adapter: gun
+            log: client-grpc-gun
+            suite: gun
+    env:
+      SELECTED: ${{ needs.detect-changes.outputs[matrix.suite] != 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.SELECTED == 'true'
+      - uses: erlef/setup-beam@v1
+        if: env.SELECTED == 'true'
+        id: beam
+        with:
+          otp-version: 28.x
+          elixir-version: 1.20.x
+      - uses: ./.github/actions/conformance-tools
+        if: env.SELECTED == 'true'
+      # The first part of the key covers what decides the dependencies, the second the sources
+      # compiled into the build. A partial match restores the former and Mix rebuilds the rest.
+      - name: Retrieve dependencies and build cache
+        if: env.SELECTED == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            conformance/deps
+            conformance/_build
+          key: >-
+            v2-conformance-${{ runner.os }}-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-elixir${{
+            steps.beam.outputs.elixir-version }}-${{ hashFiles('conformance/mix.lock', 'conformance/mix.exs',
+            'grpc/mix.exs', 'grpc_server/mix.exs', 'grpc_core/mix.exs', '.github/actions/conformance-tools/install.sh')
+            }}-${{ hashFiles('conformance/lib/**', 'conformance/config/**', 'conformance/proto/**', 'grpc/lib/**',
+            'grpc_server/lib/**', 'grpc_server/src/**', 'grpc_server/priv/**', 'grpc_core/lib/**') }}
+          restore-keys: >-
+            v2-conformance-${{ runner.os }}-${{ runner.arch }}-otp${{ steps.beam.outputs.otp-version }}-elixir${{
+            steps.beam.outputs.elixir-version }}-${{ hashFiles('conformance/mix.lock', 'conformance/mix.exs',
+            'grpc/mix.exs', 'grpc_server/mix.exs', 'grpc_core/mix.exs', '.github/actions/conformance-tools/install.sh')
+            }}-
+      - name: Run conformance suite
+        if: env.SELECTED == 'true'
+        env:
+          CLIENT_ADAPTER: ${{ matrix.adapter }}
+          # Keeps the bytes each client or server read and wrote, so a failure has evidence.
+          CONFORMANCE_CAPTURE_DIR: ${{ github.workspace }}/conformance/logs/capture
+        run: |
+          mkdir -p logs
+          ./run.sh ${{ matrix.config }} 2>&1 | tee logs/${{ matrix.log }}.log
+        shell: bash
+        working-directory: ./conformance
+      - name: Upload runner logs
+        if: ${{ failure() && env.SELECTED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-logs-${{ matrix.log }}
+          path: conformance/logs/
+          if-no-files-found: ignore
