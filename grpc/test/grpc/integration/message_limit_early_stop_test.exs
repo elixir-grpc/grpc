@@ -68,7 +68,7 @@ defmodule GRPC.Integration.MessageLimitEarlyStopTest do
           port = start_stalling_server(<<0, 0::32, 0, 0::32>>)
           {:ok, channel} = GRPC.Stub.connect("localhost:#{port}", adapter: adapter)
 
-          assert {:error, %RPCError{status: 13, message: message}} = call(grpc_call, channel)
+          assert {:error, %RPCError{status: 12, message: message}} = call(grpc_call, channel)
           assert message =~ "more than one message"
           assert_request_reset()
         end

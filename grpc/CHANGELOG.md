@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Enhancements
+
+  * Pass `return_headers: :lists` to keep repeated response metadata values in wire order. With `return_headers: true`, the last value still wins.
+  * Unary and server-streaming calls accept an `:on_request` callback. It receives a function you can call to cancel the request before the first reply or while reading replies.
+
+### Behavior Changes
+
+  * Both adapters now report `UNIMPLEMENTED` when a successful unary or client-streaming call returns no reply or more than one reply. They still reset the stream as soon as they detect an extra message.
+
+### Bug Fixes
+
+  * Gun reports `DEADLINE_EXCEEDED` when it processes a server `CANCEL` reset at or after the call deadline, even if its timer has yet to fire.
+  * Gun detects missing final status and incomplete response frames when an HTTP/2 stream ends. A connection failure still returns `UNAVAILABLE`.
+  * Mint reports an incomplete response frame at the end of a stream and uses the final trailers when an initial status is followed by data or another status.
+
 ## v1.2.1 - 2026-12-26
 
 ### Bug Fixes

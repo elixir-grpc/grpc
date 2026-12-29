@@ -26,9 +26,12 @@ defmodule Conformance.Client.Call do
 
   alias Conformance.Client.Channels
   alias Conformance.Message
+  alias GRPC.Client.ErrorMetadata
 
   @service "connectrpc.conformance.v1.ConformanceService"
   @unknown 2
+  # Report the response metadata of successful and failed calls.
+  @metadata_opts [return_headers: :lists, return_error_metadata: true]
 
   # method => {stub function, request module, kind}
   @methods %{
@@ -72,11 +75,8 @@ defmodule Conformance.Client.Call do
     end
   end
 
-  defp check_shape(kind, %{stream_type: stream_type, cancel: cancel}, messages) do
+  defp check_shape(kind, %{stream_type: stream_type}, messages) do
     cond do
-      kind in [:unary, :server_stream] and cancel != nil ->
-        {:error, "the client cannot cancel a #{kind} call: it gets no handle before the reply"}
-
       kind in [:unary, :server_stream] and length(messages) != 1 ->
         {:error, "#{kind} expects exactly one request message, got #{length(messages)}"}
 
@@ -165,10 +165,25 @@ defmodule Conformance.Client.Call do
     end)
   end
 
+  defp request_opts(%{cancel: nil} = req), do: @metadata_opts ++ call_opts(req)
+
+  defp request_opts(%{cancel: %{cancel_timing: timing}} = req) do
+    callback =
+      case timing do
+        {:after_close_send_ms, ms} when ms > 0 ->
+          fn cancel -> :timer.apply_after(ms, cancel) end
+
+        _ ->
+          fn cancel -> cancel.() end
+      end
+
+    [on_request: callback] ++ @metadata_opts ++ call_opts(req)
+  end
+
   # Unary
 
   defp invoke(:unary, fun, channel, [message], req) do
-    case apply(Stub, fun, [channel, message, [return_headers: true] ++ call_opts(req)]) do
+    case apply(Stub, fun, [channel, message, request_opts(req)]) do
       {:ok, reply, %{headers: headers, trailers: trailers}} ->
         %ClientResponseResult{
           response_headers: headers(headers),
@@ -178,21 +193,50 @@ defmodule Conformance.Client.Call do
 
       {:error, error} ->
         put_error(%ClientResponseResult{}, error)
+
+      {:error, error, metadata} ->
+        put_error(%ClientResponseResult{}, error, metadata)
     end
   end
 
   # Server stream
 
   defp invoke(:server_stream, fun, channel, [message], req) do
-    case apply(Stub, fun, [channel, message, [return_headers: true] ++ call_opts(req)]) do
+    # The callback runs synchronously in this process before the stub returns.
+    # Keep the handle only for a call that cancels after reading replies.
+    ref = make_ref()
+
+    opts =
+      case after_num_responses(req) do
+        nil ->
+          request_opts(req)
+
+        _count ->
+          [on_request: fn cancel -> send(self(), {ref, cancel}) end] ++
+            @metadata_opts ++ call_opts(req)
+      end
+
+    result = apply(Stub, fun, [channel, message, opts])
+
+    cancel =
+      receive do
+        {^ref, cancel} -> cancel
+      after
+        0 -> nil
+      end
+
+    case result do
       {:ok, replies, %{headers: headers}} ->
-        consume(replies, new_result(headers), req, 0, fn -> :ok end)
+        consume(replies, new_result(headers), req, 0, cancel)
 
       {:ok, replies} ->
-        consume(replies, new_result(%{}), req, 0, fn -> :ok end)
+        consume(replies, new_result(%{}), req, 0, cancel)
 
       {:error, error} ->
         put_error(%ClientResponseResult{}, error)
+
+      {:error, error, metadata} ->
+        put_error(%ClientResponseResult{}, error, metadata)
     end
   end
 
@@ -208,7 +252,7 @@ defmodule Conformance.Client.Call do
       {:ok, stream} ->
         stream = finish_sending(stream, req)
 
-        case GRPC.Stub.recv(stream, [return_headers: true] ++ recv_opts(req)) do
+        case GRPC.Stub.recv(stream, @metadata_opts ++ recv_opts(req)) do
           {:ok, reply, %{headers: headers, trailers: trailers}} ->
             %ClientResponseResult{
               response_headers: headers(headers),
@@ -218,6 +262,9 @@ defmodule Conformance.Client.Call do
 
           {:error, error} ->
             put_error(%ClientResponseResult{}, error)
+
+          {:error, error, metadata} ->
+            put_error(%ClientResponseResult{}, error, metadata)
         end
     end
   end
@@ -343,7 +390,7 @@ defmodule Conformance.Client.Call do
   # Receiving
 
   defp receive_stream(stream, req) do
-    case GRPC.Stub.recv(stream, [return_headers: true] ++ recv_opts(req)) do
+    case GRPC.Stub.recv(stream, @metadata_opts ++ recv_opts(req)) do
       {:ok, replies, %{headers: headers}} ->
         consume(replies, new_result(headers), req, 0, fn -> GRPC.Stub.cancel(stream) end)
 
@@ -352,6 +399,9 @@ defmodule Conformance.Client.Call do
 
       {:error, error} ->
         put_error(%ClientResponseResult{}, error)
+
+      {:error, error, metadata} ->
+        put_error(%ClientResponseResult{}, error, metadata)
     end
   end
 
@@ -379,6 +429,9 @@ defmodule Conformance.Client.Call do
 
           {:error, error} ->
             {:halt, {put_error(result, error), seen}}
+
+          {:error, error, metadata} ->
+            {:halt, {put_error(result, error, metadata), seen}}
         end
       end)
 
@@ -388,7 +441,7 @@ defmodule Conformance.Client.Call do
   # Full duplex: one reply after each send. Replies are an Enumerable read in steps
   # (see GRPC.Stub.recv/2), so the first call obtains it and later calls reuse it.
   defp take_one(stream, nil, req, result) do
-    case GRPC.Stub.recv(stream, [return_headers: true] ++ recv_opts(req)) do
+    case GRPC.Stub.recv(stream, @metadata_opts ++ recv_opts(req)) do
       {:ok, replies, %{headers: headers}} ->
         take_one(stream, replies, req, %{result | response_headers: headers(headers)})
 
@@ -397,6 +450,9 @@ defmodule Conformance.Client.Call do
 
       {:error, error} ->
         {nil, put_error(result, error)}
+
+      {:error, error, metadata} ->
+        {nil, put_error(result, error, metadata)}
     end
   end
 
@@ -438,6 +494,9 @@ defmodule Conformance.Client.Call do
 
       {:error, error}, result ->
         put_error(result, error)
+
+      {:error, error, metadata}, result ->
+        put_error(result, error, metadata)
     end)
   end
 
@@ -458,11 +517,24 @@ defmodule Conformance.Client.Call do
     map
     |> Enum.reject(fn {name, _} -> String.starts_with?(to_string(name), ":") end)
     |> Enum.sort()
-    |> Enum.map(fn {name, value} -> %Header{name: to_string(name), value: [to_string(value)]} end)
+    |> Enum.map(fn {name, value} ->
+      %Header{name: to_string(name), value: Enum.map(List.wrap(value), &to_string/1)}
+    end)
   end
 
-  # The library's errors carry no response headers or trailers, so none are reported.
   defp put_error(result, error), do: %{result | error: to_error(error)}
+
+  # A streaming reply reports its headers before it fails, so empty metadata
+  # headers keep the ones already in the result.
+  defp put_error(result, error, %ErrorMetadata{headers: response_headers, trailers: trailers}) do
+    result =
+      case headers(response_headers) do
+        [] -> result
+        list -> %{result | response_headers: list}
+      end
+
+    %{put_error(result, error) | response_trailers: headers(trailers)}
+  end
 
   defp to_error(%GRPC.RPCError{status: status, message: message, details: details}) do
     %Error{code: status, message: message, details: any_details(details)}

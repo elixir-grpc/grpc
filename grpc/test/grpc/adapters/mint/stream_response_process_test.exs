@@ -13,6 +13,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       frames: nil,
       responses: :queue.new(),
       compressor: nil,
+      headers: %{},
+      grpc_status: :awaiting_headers,
       deadline: nil,
       send_headers_or_trailers: false
     }
@@ -165,10 +167,19 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
             state
           )
 
-        expected_error = {:error, %GRPC.RPCError{message: "Internal Server Error", status: 2}}
+        error = %GRPC.RPCError{message: "Internal Server Error", status: 2}
+
+        # The metadata is kept only for a call that asks for headers.
+        expected_error =
+          if header_enabled? do
+            metadata = %GRPC.Client.ErrorMetadata{headers: %{}, trailers: Map.new(headers)}
+            {:error, {error, metadata}}
+          else
+            {:error, error}
+          end
 
         assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.to_list(new_state.responses) == [expected_error]
+        assert :queue.to_list(finish_headers(type, new_state).responses) == [expected_error]
       end,
       do: [
         {%{type: :headers, is_header_enabled: false}},
@@ -202,7 +213,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
         expected_response = {type, Map.new(headers)}
 
         assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.to_list(new_state.responses) == [expected_response]
+        assert :queue.to_list(finish_headers(type, new_state).responses) == [expected_response]
       end,
       do: [{:headers}, {:trailers}]
     )
@@ -227,7 +238,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
           )
 
         assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.is_empty(new_state.responses)
+        assert :queue.is_empty(finish_headers(type, new_state).responses)
       end,
       do: [{:headers}, {:trailers}]
     )
@@ -278,6 +289,17 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       assert nil == new_state.compressor
     end
   end
+
+  defp finish_headers(:headers, state) do
+    assert :queue.is_empty(state.responses)
+
+    {:reply, :ok, state, _} =
+      StreamResponseProcess.handle_call({:consume_response, :done}, self(), state)
+
+    state
+  end
+
+  defp finish_headers(:trailers, state), do: state
 
   describe "handle_call/3 - errors" do
     test "add error tuple to responses", %{state: state} do

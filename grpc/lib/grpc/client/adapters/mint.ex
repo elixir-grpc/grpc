@@ -36,6 +36,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     """
 
     alias GRPC.Channel
+    alias GRPC.Client.Adapter
     alias GRPC.Client.Adapters.Mint.ConnectionProcess
     alias GRPC.Client.Adapters.Mint.StreamResponseProcess
     alias GRPC.Credential
@@ -171,6 +172,17 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     @impl true
+    def cancel(%{payload: %{response: {:error, _}, stream_response_pid: pid}}) do
+      quietly(fn -> GenServer.stop(pid, :normal, @cleanup_timeout) end)
+      :ok
+    end
+
+    def cancel(%{grpc_type: type, cancel_flag: flag} = stream)
+        when type in [:unary, :server_stream] and not is_nil(flag) do
+      give_up_on_request(stream, stream.payload.stream_response_pid)
+      :ok
+    end
+
     def cancel(stream) do
       %{
         channel: %{adapter_payload: %{conn_pid: conn_pid}},
@@ -304,12 +316,17 @@ if Code.ensure_loaded?(Mint.HTTP) do
            opts
          )
          when request_type in [:bidirectional_stream, :server_stream] do
-      produce_trailers? = opts[:return_headers] == true
+      produce_trailers? = opts[:return_headers] in [true, :lists]
 
       stream =
         pid
-        |> StreamResponseProcess.build_stream(produce_trailers?, call_timeout(grpc_stream))
+        |> StreamResponseProcess.build_stream(
+          produce_trailers?,
+          call_timeout(grpc_stream),
+          grpc_stream.cancel_flag
+        )
         |> Stream.map(&deadline_error(&1, grpc_stream, pid))
+        |> Stream.map(&stream_result(&1, opts))
 
       headers_or_error = Enum.at(stream, 0)
       # if this check fails then an error tuple will be returned
@@ -332,19 +349,27 @@ if Code.ensure_loaded?(Mint.HTTP) do
          when request_type in [:client_stream, :unary] do
       responses =
         pid
-        |> StreamResponseProcess.build_stream(true, recv_timeout(stream, request_type, opts))
+        |> StreamResponseProcess.build_stream(
+          true,
+          recv_timeout(stream, request_type, opts),
+          stream.cancel_flag
+        )
         |> Enum.to_list()
 
       with :ok <- check_for_error(responses),
            {:ok, data} <- Keyword.fetch(responses, :ok) do
         if opts[:return_headers] do
-          {:ok, data, get_headers_and_trailers(responses)}
+          {:ok, data, get_headers_and_trailers(responses, opts[:return_headers])}
         else
           {:ok, data}
         end
       else
         :error ->
-          {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Missing reply message")}
+          GRPC.Client.UnaryBody.missing_message()
+
+        {:error, {%GRPC.RPCError{}, _metadata} = error} ->
+          GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
+          stream_result({:error, error}, opts)
 
         {:error, :deadline_exceeded} ->
           give_up_on_request(stream, pid)
@@ -373,6 +398,15 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp deadline_error(response, _stream, _pid), do: response
+
+    defp stream_result({:error, {%GRPC.RPCError{} = error, metadata}}, opts),
+      do: Adapter.scope_error_metadata({:error, error, metadata}, opts)
+
+    defp stream_result({type, headers}, opts) when type in [:headers, :trailers] do
+      {type, Adapter.response_headers(headers, opts[:return_headers])}
+    end
+
+    defp stream_result(response, _opts), do: response
 
     defp call_timeout(%{payload: %{deadline: deadline}}) when is_integer(deadline),
       do: {:deadline, deadline}
@@ -540,8 +574,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
     defp request_deadline(_timeout), do: nil
 
-    defp get_headers_and_trailers(responses) do
-      %{headers: Keyword.get(responses, :headers), trailers: Keyword.get(responses, :trailers)}
+    defp get_headers_and_trailers(responses, format) do
+      %{
+        headers: Adapter.response_headers(Keyword.get(responses, :headers), format),
+        trailers: Adapter.response_headers(Keyword.get(responses, :trailers), format)
+      }
     end
 
     def check_for_error(responses) do
@@ -556,8 +593,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     defp return_headers_for_request?(_stream, opts) do
-      # Explicitly check for true to ensure the boolean type here
-      opts[:return_headers] == true
+      opts[:return_headers] in [true, :lists]
     end
 
     defp mark_transport_failure(%Mint.TransportError{}) do

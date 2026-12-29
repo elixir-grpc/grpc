@@ -70,6 +70,7 @@ defmodule GRPC.MixProject do
           GRPC.Stub,
           GRPC.Channel,
           GRPC.Client.Stream,
+          GRPC.Client.ErrorMetadata,
           GRPC.Client.Telemetry,
           GRPC.Client.Supervisor,
           GRPC.Client.Connection

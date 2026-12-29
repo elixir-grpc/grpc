@@ -24,6 +24,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   use GenServer
 
   alias GRPC.Client.Adapter
+  alias GRPC.Client.ErrorMetadata
 
   def start_link(stream, send_headers_or_trailers?, deadline) do
     GenServer.start_link(__MODULE__, {stream, send_headers_or_trailers?, deadline})
@@ -42,42 +43,55 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   `System.monotonic_time(:millisecond)` timestamp.
   Pass `:infinity` to wait indefinitely.
   """
-  def build_stream(pid, produce_trailers?, timeout) do
-    Stream.unfold(pid, fn
+  def build_stream(pid, produce_trailers?, timeout),
+    do: build_stream(pid, produce_trailers?, timeout, nil)
+
+  def build_stream(pid, produce_trailers?, timeout, flag) do
+    Stream.unfold({pid, flag}, fn
       :halt ->
         nil
 
-      pid ->
-        pid
+      source ->
+        source
         |> get_response(timeout)
-        |> process_response(produce_trailers?, pid, timeout)
+        |> process_response(produce_trailers?, source, timeout)
     end)
   end
 
-  defp get_response(pid, {:deadline, at}) do
-    get_response(pid, max(at - System.monotonic_time(:millisecond), 0))
+  defp get_response(source, {:deadline, at}) do
+    get_response(source, max(at - System.monotonic_time(:millisecond), 0))
   end
 
-  defp get_response(pid, timeout) do
+  defp get_response({pid, flag}, timeout) do
     GenServer.call(pid, :get_response, timeout)
   catch
-    :exit, {:timeout, {GenServer, :call, _args}} -> :deadline_exceeded
+    :exit, {:timeout, {GenServer, :call, _args}} ->
+      :deadline_exceeded
+
+    :exit, {reason, {GenServer, :call, _args}} = exit_reason when reason in [:normal, :noproc] ->
+      # An explicit cancellation stops the response process even when nobody
+      # is currently reading. The stub reports cancellation to the reader.
+      if flag != nil and :atomics.get(flag, 1) == 1 do
+        nil
+      else
+        :erlang.raise(:exit, exit_reason, __STACKTRACE__)
+      end
   end
 
-  defp process_response(nil = _response, _produce_trailers, _pid, _timeout), do: nil
+  defp process_response(nil = _response, _produce_trailers, _source, _timeout), do: nil
 
-  defp process_response(:deadline_exceeded, _produce_trailers, _pid, _timeout) do
+  defp process_response(:deadline_exceeded, _produce_trailers, _source, _timeout) do
     {{:error, :deadline_exceeded}, :halt}
   end
 
-  defp process_response({:trailers, _trailers}, false = produce_trailers?, pid, timeout) do
-    pid
+  defp process_response({:trailers, _trailers}, false = produce_trailers?, source, timeout) do
+    source
     |> get_response(timeout)
-    |> process_response(produce_trailers?, pid, timeout)
+    |> process_response(produce_trailers?, source, timeout)
   end
 
-  defp process_response(response, _produce_trailers, pid, _timeout) do
-    {response, pid}
+  defp process_response(response, _produce_trailers, source, _timeout) do
+    {response, source}
   end
 
   @doc """
@@ -121,6 +135,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       grpc_status: :awaiting_headers,
       from: nil,
       compressor: nil,
+      headers: %{},
       failed: false,
       frames: unary_frames(stream)
     }
@@ -133,15 +148,17 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {:noreply, put_in(state[:from], from), {:continue, :produce_response}}
   end
 
-  # Mint reports trailers-only responses as headers. Any data or separate
-  # trailers prove that an initial OK was not the final status.
+  # Mint reports trailers-only responses as headers. A status in that block
+  # is final only if the next event is :done. Otherwise deliver the block as
+  # initial metadata and let the actual trailers decide the outcome.
   def handle_call(
         {:consume_response, {type, _}} = event,
         from,
-        %{grpc_status: :initial_ok} = state
+        %{grpc_status: :initial_status} = state
       )
       when type in [:data, :trailers] do
-    handle_call(event, from, %{state | grpc_status: :pending})
+    state = enqueue({:headers, state.headers}, %{state | grpc_status: :pending})
+    handle_call(event, from, state)
   end
 
   # After a refused reply the rest of the body can't be framed
@@ -157,33 +174,12 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     end
   end
 
-  def handle_call(
-        {:consume_response, {type, headers}},
-        _from,
-        %{send_headers_or_trailers: true, responses: responses} = state
-      )
+  def handle_call({:consume_response, {type, headers}}, _from, state)
       when type in @header_types do
-    {response, state} = consume_headers(type, headers, state)
-    new_responses = :queue.in(response, responses)
-    {:reply, :ok, %{state | responses: new_responses}, {:continue, :produce_response}}
-  end
-
-  def handle_call(
-        {:consume_response, {type, headers}},
-        _from,
-        %{send_headers_or_trailers: false, responses: responses} = state
-      )
-      when type in @header_types do
-    {response, state} = consume_headers(type, headers, state)
-
-    case response do
-      {:error, _rpc_error} = error ->
-        {:reply, :ok, %{state | responses: :queue.in(error, responses)},
-         {:continue, :produce_response}}
-
-      _any ->
-        {:reply, :ok, state, {:continue, :produce_response}}
-    end
+    headers = Adapter.decode_headers(headers)
+    state = update_compressor({type, headers}, state)
+    state = consume_headers(type, headers, state)
+    {:reply, :ok, state, {:continue, :produce_response}}
   end
 
   # A late error does not replace a response that has ended.
@@ -201,6 +197,11 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
     {:reply, :ok, %{state | responses: :queue.in(error, responses)},
      {:continue, :produce_response}}
+  end
+
+  def handle_call({:consume_response, :done}, _from, %{grpc_status: :initial_status} = state) do
+    state = finish_response(:headers, state.headers, %{state | headers: %{}, done: true})
+    {:reply, :ok, state, {:continue, :produce_response}}
   end
 
   def handle_call(
@@ -359,29 +360,39 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
        GRPC.RPCError.exception(GRPC.Status.internal(), "Message could not be decompressed.")}
   end
 
-  defp consume_headers(type, headers, state) do
-    headers = GRPC.Transport.HTTP2.decode_headers(headers)
-    state = update_compressor({type, headers}, state)
-
-    case headers["grpc-status"] do
-      nil when type == :headers and state.grpc_status == :awaiting_headers ->
-        {{type, headers}, %{state | grpc_status: :pending}}
-
-      nil ->
-        {{type, headers}, state}
-
-      status ->
-        response = get_headers_response(headers, type, String.to_integer(status))
-
-        status_state =
-          case response do
-            {:headers, _} -> :initial_ok
-            _ -> :received
-          end
-
-        {response, Map.put(state, :grpc_status, status_state)}
-    end
+  defp consume_headers(:headers, %{"grpc-status" => _} = headers, state) do
+    %{state | grpc_status: :initial_status, headers: headers}
   end
+
+  defp consume_headers(:headers, headers, state) do
+    enqueue({:headers, headers}, %{state | grpc_status: :pending, headers: headers})
+  end
+
+  defp consume_headers(:trailers, %{"grpc-status" => _} = trailers, state) do
+    finish_response(:trailers, trailers, state)
+  end
+
+  defp consume_headers(:trailers, trailers, state), do: enqueue({:trailers, trailers}, state)
+
+  defp finish_response(type, headers, state) do
+    status = String.to_integer(headers["grpc-status"])
+
+    response =
+      if status == GRPC.Status.ok() and state.buffer != <<>> do
+        {:error, GRPC.RPCError.exception(:internal, "Incomplete gRPC response message")}
+      else
+        headers
+        |> get_headers_response(type, status)
+        |> put_metadata(state.headers, headers, state.send_headers_or_trailers)
+      end
+
+    enqueue(response, %{state | grpc_status: :received})
+  end
+
+  defp enqueue({type, _}, %{send_headers_or_trailers: false} = state) when type in @header_types,
+    do: state
+
+  defp enqueue(response, state), do: %{state | responses: :queue.in(response, state.responses)}
 
   defp get_headers_response(decoded_trailers, type, status) do
     if status == GRPC.Status.ok() do
@@ -397,6 +408,13 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       {:error, rpc_error}
     end
   end
+
+  # The item keeps two elements, because consumers read the responses as a
+  # keyword list.
+  defp put_metadata({:error, error}, headers, trailers, true = _keep?),
+    do: {:error, {error, %ErrorMetadata{headers: headers, trailers: trailers}}}
+
+  defp put_metadata(response, _headers, _trailers, _keep?), do: response
 
   defp update_compressor({:headers, headers}, state) do
     compressor = get_compressor(headers["grpc-encoding"], state.grpc_stream.accepted_compressors)

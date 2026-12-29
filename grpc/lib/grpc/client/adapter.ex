@@ -56,6 +56,74 @@ defmodule GRPC.Client.Adapter do
     _ -> {:error, GRPC.RPCError.exception(GRPC.Status.internal(), "Failed to decode response")}
   end
 
+  # A client-streaming call can choose its header format at recv/2, after
+  # Mint has already received both blocks. Keep repeated values until then.
+  # Protocol fields such as grpc-status and grpc-encoding stay scalar.
+  @doc false
+  def decode_headers(headers) do
+    decoded = GRPC.Transport.HTTP2.decode_headers(headers)
+
+    if is_list(headers) and length(headers) > map_size(decoded) do
+      headers
+      |> Enum.group_by(&elem(&1, 0))
+      |> Enum.reduce(decoded, fn
+        {"grpc-" <> _, _}, acc ->
+          acc
+
+        {name, [_, _ | _] = fields}, acc ->
+          values =
+            Enum.map(fields, fn field ->
+              GRPC.Transport.HTTP2.decode_headers([field])[name]
+            end)
+
+          Map.put(acc, name, values)
+
+        _, acc ->
+          acc
+      end)
+    else
+      decoded
+    end
+  end
+
+  @doc false
+  def response_headers(nil, _format), do: nil
+
+  def response_headers(headers, :lists) do
+    Map.new(headers, fn {key, value} -> {key, List.wrap(value)} end)
+  end
+
+  def response_headers(headers, _format) do
+    Map.new(headers, fn
+      {key, values} when is_list(values) -> {key, List.last(values)}
+      pair -> pair
+    end)
+  end
+
+  # An error the server reported keeps its metadata beside it, not in
+  # `GRPC.RPCError`, so the client works with any `grpc_core` it depends on.
+  # Both options are needed: callers that pass `return_headers: true` alone
+  # match `{:error, error}`.
+  @doc false
+  @spec scope_error_metadata(result, keyword()) :: result | {:error, GRPC.RPCError.t()}
+        when result: term()
+  def scope_error_metadata({:error, error, %GRPC.Client.ErrorMetadata{} = metadata}, opts) do
+    format = opts[:return_headers]
+
+    if format && opts[:return_error_metadata] do
+      {:error, error,
+       %{
+         metadata
+         | headers: response_headers(metadata.headers, format),
+           trailers: response_headers(metadata.trailers, format)
+       }}
+    else
+      {:error, error}
+    end
+  end
+
+  def scope_error_metadata(result, _opts), do: result
+
   # Calls an adapter's connection process without leaking the request in the exit.
   #
   # When `GenServer.call/3` exits (the connection process is busy past the call
