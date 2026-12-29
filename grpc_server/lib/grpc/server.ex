@@ -249,52 +249,72 @@ defmodule GRPC.Server do
     end
   end
 
-  # Runs an RPC on a request that is already decoded, with no transport in front.
-  # Internal until a second server has validated the boundary (#726).
-  #
-  # `target` is a `GRPC.Endpoint`, which picks the server from `path` and runs its
-  # interceptors, or a `GRPC.Server` module on its own, which runs none. `path` is
-  # the gRPC procedure path, `/package.Service/Method`. Transcoding routes are the
-  # transport's to resolve.
-  #
-  # `request` is one message, or an enumerable of messages for a request stream,
-  # which is consumed only as far as the handler reads it.
-  #
-  # `context` holds the `GRPC.Server.Stream` fields that belong to the caller, such
-  # as `:adapter`, `:payload`, `:deadline`, `:http_request_headers` and
-  # `:__interface__`, through which streamed replies leave. The caller also enforces
-  # the deadline; here it is only visible to interceptors and the handler.
-  #
-  # The chain runs once, and the return value is the only outcome of the call:
-  #
-  #   * `{:ok, stream, reply}` for a single response, which the caller sends.
-  #     `:noreply` in place of the reply means there is none to send.
-  #   * `{:ok, stream}` when a response stream has completed.
-  #   * `{:error, %GRPC.RPCError{}}`, or `{:error, %{kind: _, reason: _, stack: _}}`
-  #     for any other failure. Replies already sent stay sent.
-  @doc false
-  def invoke(target, path, request, context) do
+  @doc """
+  Looks up the method a procedure path names, as `GRPC.Service.descriptor/1`
+  describes it, so that a server can decode the request.
+
+  `target` is a `GRPC.Endpoint` or a `GRPC.Server` module, as for `invoke/4`.
+  Returns `:error` for an unknown path, without creating atoms from it.
+
+      {:ok, method} = GRPC.Server.method(MyEndpoint, "/helloworld.Greeter/SayHello")
+      method.request
+      #=> Helloworld.HelloRequest
+  """
+  def method(target, path) do
+    with {:ok, _endpoint, server} <- resolve_server(target, path) do
+      Map.fetch(GRPC.Service.descriptor(server.__meta__(:service)).methods, path)
+    end
+  end
+
+  @doc """
+  Runs one call for a server that has its own listener and wire format. See
+  `GRPC.Server.Transport`.
+
+  `target` is a `GRPC.Endpoint`, which picks the server from `path` and runs its
+  interceptors, or a `GRPC.Server` module on its own, which runs none. `path` is
+  the gRPC procedure path, `/package.Service/Method`. HTTP transcoding routes are
+  not resolved.
+
+  `request` is a struct of the method's request module. For a request stream it
+  is an enumerable of them, consumed only as far as the handler reads it; raising
+  a `GRPC.RPCError` from it ends the call with that error.
+
+  Blocks until the call has ended. The response goes to the transport of
+  `context`. The return value repeats the status that
+  `c:GRPC.Server.Transport.finish/3` got, with the transport's last state:
+
+    * `{:ok, state}`
+    * `{:error, %GRPC.RPCError{}, state}`
+  """
+  @spec invoke(module(), String.t(), term(), GRPC.Server.Context.t()) ::
+          {:ok, term()} | {:error, %GRPC.RPCError{}, term()}
+  def invoke(target, path, request, %GRPC.Server.Context{} = context) do
     with {:ok, endpoint, server} <- resolve_server(target, path),
          {:ok, {name, {_, request_stream?}, _, _} = rpc, func_name} <- server.__rpc__(path),
          :ok <- ensure_implemented(server, func_name) do
       stream =
         put_rpc(
-          %{
-            struct!(GRPC.Server.Stream, context)
-            | server: server,
-              endpoint: endpoint,
-              service_name: server.__meta__(:service).__meta__(:name),
-              method_name: to_string(name),
-              grpc_type: GRPC.Service.grpc_type(rpc),
-              is_preflight?: false
+          %GRPC.Server.Stream{
+            server: server,
+            endpoint: endpoint,
+            service_name: server.__meta__(:service).__meta__(:name),
+            method_name: to_string(name),
+            grpc_type: GRPC.Service.grpc_type(rpc)
           },
           rpc
         )
 
-      execute(stream, func_name, to_request(request, request_stream?), handler(stream, func_name))
+      request = to_request(request, request_stream?)
+
+      GRPC.Server.Invocation.run(context, stream, fn stream ->
+        execute(stream, func_name, request, handler(stream, func_name))
+      end)
     else
-      :error -> {:error, RPCError.exception(status: :unimplemented)}
-      {:error, _} = error -> error
+      :error ->
+        GRPC.Server.Invocation.reject(context, RPCError.exception(status: :unimplemented))
+
+      {:error, error} ->
+        GRPC.Server.Invocation.reject(context, error)
     end
   end
 

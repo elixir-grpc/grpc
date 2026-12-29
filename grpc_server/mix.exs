@@ -76,6 +76,7 @@ defmodule GRPC.Server.MixProject do
         "guides/advanced/connection_age.md",
         "guides/advanced/backpressure.md",
         "guides/advanced/testing_interceptors.md",
+        "guides/advanced/writing_a_server.md",
         "guides/advanced/telemetry.livemd",
         "guides/advanced/pooling.md",
         "guides/advanced/custom_codecs.md",
@@ -95,6 +96,10 @@ defmodule GRPC.Server.MixProject do
           GRPC.Endpoint,
           GRPC.Server.Supervisor,
           GRPC.Server.Stream
+        ],
+        "Server Contract": [
+          GRPC.Server.Transport,
+          GRPC.Server.Context
         ],
         "Server Adapters": [
           GRPC.Server.Adapter,
