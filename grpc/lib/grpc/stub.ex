@@ -112,6 +112,19 @@ defmodule GRPC.Stub do
       metadata. Default is `false`.
     * `:return_error_metadata` - with `:return_headers` set to `true` or `:lists`, a failed call also
       returns its metadata. See `GRPC.Client.ErrorMetadata`. Default is `false`.
+    * `:on_request` - for unary and server-streaming calls, a function called
+      after dispatch and before waiting for the reply. It receives a zero-arity
+      function that cancels this attempt. You can pass it to another process:
+
+          owner = self()
+          Task.async(fn ->
+            Greeter.Stub.say_hello(channel, request,
+              on_request: fn cancel -> send(owner, {:cancel, cancel}) end
+            )
+          end)
+
+      Calling `cancel.()` returns `:ok`. The call or reply stream reports
+      `CANCELLED` if cancellation wins the race with delivery.
     * `:compressor` - the compressor for this call. It overrides the one set in `connect/2`.
     * `:accepted_compressors` - the compressors you accept in the reply, as a list.
     * `:codec` - the codec for this call. It overrides the one set in `connect/2`.
@@ -352,7 +365,8 @@ defmodule GRPC.Stub do
     ## Options
 
     `:timeout`, `:deadline`, `:metadata`, `:return_headers`, `:return_error_metadata`,
-    `:compressor`, `:accepted_compressors` and `:codec`. See "Generated functions" in `GRPC.Stub`.
+    `:compressor`, `:accepted_compressors` and `:codec`. Unary and server-streaming calls
+    also take `:on_request`. See "Generated functions" in `GRPC.Stub`.
     """
   end
 
@@ -487,6 +501,12 @@ defmodule GRPC.Stub do
       else
         parse_req_opts([{:timeout, @default_timeout} | opts])
       end
+
+    if Keyword.has_key?(opts, :on_request) and
+         (req_stream or not is_function(opts[:on_request], 1)) do
+      raise ArgumentError,
+            ":on_request expects a unary function on a unary or server-streaming RPC"
+    end
 
     if not is_list(Keyword.get(opts, :accepted_compressors, [])) do
       raise ArgumentError, "accepted_compressors is not a list"
@@ -900,8 +920,11 @@ defmodule GRPC.Stub do
       opts = if headers?, do: force_return_headers(opts), else: opts
 
       with :ok <- GRPC.Client.Stream.check_message_length(message) do
+        {callback, opts} = Keyword.pop(opts, :on_request)
+
         s
         |> channel.adapter.send_request(message, opts)
+        |> notify_request(callback)
         |> recv(opts)
       end
     end
@@ -929,6 +952,32 @@ defmodule GRPC.Stub do
     end
 
     run_interceptors(channel, last).(stream, req)
+  end
+
+  defp notify_request(stream, nil), do: stream
+
+  defp notify_request(stream, callback) do
+    flag = :atomics.new(1, [])
+    stream = %{stream | cancel_flag: flag}
+
+    # Leave the pool lease to the process receiving the response. The process
+    # cancelling the request need not be the owner of the lease monitor.
+    cancel = fn ->
+      if :atomics.compare_exchange(flag, 1, 0, 1) == :ok do
+        stream.channel.adapter.cancel(stream)
+      end
+
+      :ok
+    end
+
+    try do
+      callback.(cancel)
+      stream
+    catch
+      kind, reason ->
+        cancel.()
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
   end
 
   @doc """
@@ -1150,7 +1199,20 @@ defmodule GRPC.Stub do
 
   defp streaming_response?(_), do: false
 
-  defp handle_recv_result(result, stream) do
+  defp handle_recv_result(result, %{grpc_type: type, cancel_flag: flag} = stream)
+       when type in [:unary, :server_stream] and not is_nil(flag) do
+    if :atomics.get(flag, 1) == 1 do
+      release_stream_lease(stream)
+      GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :cancelled)
+      {:error, @canceled_error}
+    else
+      finish_recv(result, stream)
+    end
+  end
+
+  defp handle_recv_result(result, stream), do: finish_recv(result, stream)
+
+  defp finish_recv(result, stream) do
     handle = stream_lease_handle(stream)
 
     if streaming_response?(stream) do
@@ -1181,6 +1243,7 @@ defmodule GRPC.Stub do
 
   defp wrap_replies(enum_stream, stream, handle) do
     flag = Map.get(stream, :cancel_flag)
+    server_stream? = Map.get(stream, :grpc_type) == :server_stream
 
     if flag == nil and handle == nil do
       enum_stream
@@ -1198,6 +1261,16 @@ defmodule GRPC.Stub do
 
             true ->
               {[item], false}
+          end
+        end,
+        # Cancellation can stop the response process before it emits any more
+        # items. Report the cancellation even when the underlying stream ends.
+        fn reported? ->
+          if not reported? and server_stream? and flag != nil and
+               :atomics.get(flag, 1) == 1 do
+            {[{:error, @canceled_error}], true}
+          else
+            {[], reported?}
           end
         end,
         fn _cancel_reported? -> release_lease_handle(handle) end
@@ -1224,7 +1297,7 @@ defmodule GRPC.Stub do
       {:deadline, deadline} ->
         {:timeout, GRPC.TimeUtils.to_relative(deadline)}
 
-      {key, value} when key in @valid_req_opts ->
+      {key, value} when key in @valid_req_opts or key == :on_request ->
         {key, value}
 
       {key, _} ->

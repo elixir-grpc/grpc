@@ -172,6 +172,17 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     @impl true
+    def cancel(%{payload: %{response: {:error, _}, stream_response_pid: pid}}) do
+      quietly(fn -> GenServer.stop(pid, :normal, @cleanup_timeout) end)
+      :ok
+    end
+
+    def cancel(%{grpc_type: type, cancel_flag: flag} = stream)
+        when type in [:unary, :server_stream] and not is_nil(flag) do
+      give_up_on_request(stream, stream.payload.stream_response_pid)
+      :ok
+    end
+
     def cancel(stream) do
       %{
         channel: %{adapter_payload: %{conn_pid: conn_pid}},
@@ -309,7 +320,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
       stream =
         pid
-        |> StreamResponseProcess.build_stream(produce_trailers?, call_timeout(grpc_stream))
+        |> StreamResponseProcess.build_stream(
+          produce_trailers?,
+          call_timeout(grpc_stream),
+          grpc_stream.cancel_flag
+        )
         |> Stream.map(&deadline_error(&1, grpc_stream, pid))
         |> Stream.map(&stream_result(&1, opts))
 
@@ -334,7 +349,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
          when request_type in [:client_stream, :unary] do
       responses =
         pid
-        |> StreamResponseProcess.build_stream(true, recv_timeout(stream, request_type, opts))
+        |> StreamResponseProcess.build_stream(
+          true,
+          recv_timeout(stream, request_type, opts),
+          stream.cancel_flag
+        )
         |> Enum.to_list()
 
       with :ok <- check_for_error(responses),

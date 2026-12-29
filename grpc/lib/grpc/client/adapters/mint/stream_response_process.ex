@@ -43,42 +43,55 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   `System.monotonic_time(:millisecond)` timestamp.
   Pass `:infinity` to wait indefinitely.
   """
-  def build_stream(pid, produce_trailers?, timeout) do
-    Stream.unfold(pid, fn
+  def build_stream(pid, produce_trailers?, timeout),
+    do: build_stream(pid, produce_trailers?, timeout, nil)
+
+  def build_stream(pid, produce_trailers?, timeout, flag) do
+    Stream.unfold({pid, flag}, fn
       :halt ->
         nil
 
-      pid ->
-        pid
+      source ->
+        source
         |> get_response(timeout)
-        |> process_response(produce_trailers?, pid, timeout)
+        |> process_response(produce_trailers?, source, timeout)
     end)
   end
 
-  defp get_response(pid, {:deadline, at}) do
-    get_response(pid, max(at - System.monotonic_time(:millisecond), 0))
+  defp get_response(source, {:deadline, at}) do
+    get_response(source, max(at - System.monotonic_time(:millisecond), 0))
   end
 
-  defp get_response(pid, timeout) do
+  defp get_response({pid, flag}, timeout) do
     GenServer.call(pid, :get_response, timeout)
   catch
-    :exit, {:timeout, {GenServer, :call, _args}} -> :deadline_exceeded
+    :exit, {:timeout, {GenServer, :call, _args}} ->
+      :deadline_exceeded
+
+    :exit, {reason, {GenServer, :call, _args}} = exit_reason when reason in [:normal, :noproc] ->
+      # An explicit cancellation stops the response process even when nobody
+      # is currently reading. The stub reports cancellation to the reader.
+      if flag != nil and :atomics.get(flag, 1) == 1 do
+        nil
+      else
+        :erlang.raise(:exit, exit_reason, __STACKTRACE__)
+      end
   end
 
-  defp process_response(nil = _response, _produce_trailers, _pid, _timeout), do: nil
+  defp process_response(nil = _response, _produce_trailers, _source, _timeout), do: nil
 
-  defp process_response(:deadline_exceeded, _produce_trailers, _pid, _timeout) do
+  defp process_response(:deadline_exceeded, _produce_trailers, _source, _timeout) do
     {{:error, :deadline_exceeded}, :halt}
   end
 
-  defp process_response({:trailers, _trailers}, false = produce_trailers?, pid, timeout) do
-    pid
+  defp process_response({:trailers, _trailers}, false = produce_trailers?, source, timeout) do
+    source
     |> get_response(timeout)
-    |> process_response(produce_trailers?, pid, timeout)
+    |> process_response(produce_trailers?, source, timeout)
   end
 
-  defp process_response(response, _produce_trailers, pid, _timeout) do
-    {response, pid}
+  defp process_response(response, _produce_trailers, source, _timeout) do
+    {response, source}
   end
 
   @doc """

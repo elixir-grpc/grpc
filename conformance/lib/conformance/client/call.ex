@@ -75,11 +75,8 @@ defmodule Conformance.Client.Call do
     end
   end
 
-  defp check_shape(kind, %{stream_type: stream_type, cancel: cancel}, messages) do
+  defp check_shape(kind, %{stream_type: stream_type}, messages) do
     cond do
-      kind in [:unary, :server_stream] and cancel != nil ->
-        {:error, "the client cannot cancel a #{kind} call: it gets no handle before the reply"}
-
       kind in [:unary, :server_stream] and length(messages) != 1 ->
         {:error, "#{kind} expects exactly one request message, got #{length(messages)}"}
 
@@ -168,10 +165,25 @@ defmodule Conformance.Client.Call do
     end)
   end
 
+  defp request_opts(%{cancel: nil} = req), do: @metadata_opts ++ call_opts(req)
+
+  defp request_opts(%{cancel: %{cancel_timing: timing}} = req) do
+    callback =
+      case timing do
+        {:after_close_send_ms, ms} when ms > 0 ->
+          fn cancel -> :timer.apply_after(ms, cancel) end
+
+        _ ->
+          fn cancel -> cancel.() end
+      end
+
+    [on_request: callback] ++ @metadata_opts ++ call_opts(req)
+  end
+
   # Unary
 
   defp invoke(:unary, fun, channel, [message], req) do
-    case apply(Stub, fun, [channel, message, @metadata_opts ++ call_opts(req)]) do
+    case apply(Stub, fun, [channel, message, request_opts(req)]) do
       {:ok, reply, %{headers: headers, trailers: trailers}} ->
         %ClientResponseResult{
           response_headers: headers(headers),
@@ -190,12 +202,35 @@ defmodule Conformance.Client.Call do
   # Server stream
 
   defp invoke(:server_stream, fun, channel, [message], req) do
-    case apply(Stub, fun, [channel, message, @metadata_opts ++ call_opts(req)]) do
+    # The callback runs synchronously in this process before the stub returns.
+    # Keep the handle only for a call that cancels after reading replies.
+    ref = make_ref()
+
+    opts =
+      case after_num_responses(req) do
+        nil ->
+          request_opts(req)
+
+        _count ->
+          [on_request: fn cancel -> send(self(), {ref, cancel}) end] ++
+            @metadata_opts ++ call_opts(req)
+      end
+
+    result = apply(Stub, fun, [channel, message, opts])
+
+    cancel =
+      receive do
+        {^ref, cancel} -> cancel
+      after
+        0 -> nil
+      end
+
+    case result do
       {:ok, replies, %{headers: headers}} ->
-        consume(replies, new_result(headers), req, 0, fn -> :ok end)
+        consume(replies, new_result(headers), req, 0, cancel)
 
       {:ok, replies} ->
-        consume(replies, new_result(%{}), req, 0, fn -> :ok end)
+        consume(replies, new_result(%{}), req, 0, cancel)
 
       {:error, error} ->
         put_error(%ClientResponseResult{}, error)
