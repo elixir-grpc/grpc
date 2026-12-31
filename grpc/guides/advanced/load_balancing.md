@@ -1,10 +1,24 @@
 # Load Balancing
 
-Load balancing is a core capability of modern distributed gRPC systems. Instead of connecting directly to a single static address, the Elixir gRPC client can dynamically resolve multiple backend endpoints using pluggable target schemes (DNS, Unix sockets, xDS, and more). This allows clients to automatically distribute traffic across services and benefit from infrastructure-level routing — whether running on Kubernetes, service meshes like Istio, or traditional on-prem deployments.
+When a resolver returns several backend addresses, the client chooses a backend
+for each new RPC. For example, a Kubernetes headless service can return the IP
+addresses of several pods.
 
-The implementation in this library follows the official gRPC Client Load Balancing specification, ensuring compatibility with ecosystem tooling such as Envoy, xDS control planes (see note below), and DNS-based service discovery.
+## Choose a policy
 
-This guide explains how to define target URIs and how the built-in resolver discovers and continuously refreshes backend servers. Once configured, your load-balancing strategy becomes part of the connection string, no additional code required.
+Pass `:lb_policy` to `GRPC.Stub.connect/2`. A load-balancing policy supplied by
+the resolver's service config takes precedence.
+
+  * `:pick_first` (default) uses the first available address in resolver order.
+    If the resolver returns A then B and A is unavailable, new calls use B.
+  * `:round_robin` rotates new calls across available addresses. With two
+    available backends, successive calls use A, B, A, B. A streaming RPC stays
+    on the backend selected when it started.
+
+When Gun loses a connection, the client can route new calls to another backend
+while Gun reconnects. Once the connection is ready again, the client can use
+it for new calls. A call already sent to the failed backend can still return
+`UNAVAILABLE`. The load balancer does not replay it.
 
 ## Target Schemes and Resolvers
 
@@ -27,7 +41,8 @@ You can connect using `DNS`, `Unix Domain sockets`, and `IPv4/IPv6` for now.
 ### DNS
 
 ```elixir
-iex> {:ok, channel} = GRPC.Stub.connect("dns://orders.prod.svc.cluster.local:50051")
+iex> target = "dns://orders.prod.svc.cluster.local:50051"
+iex> {:ok, channel} = GRPC.Stub.connect(target, lb_policy: :round_robin)
 iex> request = Orders.GetOrderRequest.new(id: "123")
 iex> {:ok, reply} = channel |> Orders.OrderService.Stub.get_order(request)
 ```
