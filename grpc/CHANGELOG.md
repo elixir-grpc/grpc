@@ -9,6 +9,8 @@
 
 ### Behavior Changes
 
+  * Mint reports `CANCELLED` when an open RPC is cancelled before or after initial headers, including headers with a provisional status.
+
   * Both adapters now report `UNIMPLEMENTED` when a successful unary or client-streaming call returns no reply or more than one reply. They still reset the stream as soon as they detect an extra message.
 
 ### Bug Fixes

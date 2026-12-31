@@ -379,6 +379,45 @@ defmodule GRPC.Client.Adapters.MintTest do
       end
     end
 
+    test "delivers each reply shape with every metadata option", %{reply: [headers, data]} do
+      {:headers, head} = headers
+      {:data, frame} = data
+      ok = [{"grpc-status", "0"}]
+      failed = [{"grpc-status", "5"}]
+      early_ok = {:headers, head ++ ok}
+      <<front::binary-size(3), back::binary>> = frame
+
+      shapes = [
+        {[{:headers, head ++ ok}], []},
+        {[{:headers, head ++ failed}], [error: 5]},
+        {[early_ok, data], [:message, error: 2]},
+        {[early_ok, data, {:trailers, failed}], [:message, error: 5]},
+        {[headers, data, {:trailers, [{"x-a", "b"}]}], [:message, error: 2]},
+        {[headers, {:data, front}, {:data, back <> frame}, {:trailers, ok}],
+         [:message, :message]},
+        {[headers, {:data, front}, {:trailers, ok}], [error: 13]},
+        {[headers, data, {:error, :closed}, {:error, :closed}], [:message, error: :closed]},
+        {[headers, data, {:trailers, ok}, data, {:error, :closed}], [:message]}
+      ]
+
+      for {events, expected} <- shapes, return_headers <- [false, true, :lists] do
+        streamed = receive_all(events, :server_stream, return_headers)
+        assert summarize(streamed) == expected, inspect({events, return_headers})
+
+        # A unary call refuses a second message before its status.
+        if Enum.count(expected, &(&1 == :message)) < 2 do
+          unary = receive_all(events, :unary, return_headers)
+
+          case Keyword.fetch(Enum.reject(expected, &(&1 == :message)), :error) do
+            {:ok, :closed} -> assert {:error, %GRPC.RPCError{}} = strip_metadata(unary)
+            {:ok, code} -> assert {:error, %GRPC.RPCError{status: ^code}} = strip_metadata(unary)
+            :error when expected == [:message] -> assert elem(unary, 0) == :ok
+            :error -> assert {:error, %GRPC.RPCError{}} = strip_metadata(unary)
+          end
+        end
+      end
+    end
+
     test "separate trailers must carry the status even on an empty stream" do
       headers = [{"content-type", "application/grpc"}, {"grpc-status", "0"}]
       reply = [headers: headers, trailers: [{"x-request-id", "abc"}]]
@@ -423,6 +462,104 @@ defmodule GRPC.Client.Adapters.MintTest do
     :ok = Mint.StreamResponseProcess.done(pid)
     payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
     Mint.receive_data(%{stream | payload: payload}, [])
+  end
+
+  defp receive_all(events, type, return_headers) do
+    stream = build(:client_stream, grpc_type: type)
+    # As the adapter does: a streamed reply always keeps its headers.
+    keep_headers? = type == :server_stream or return_headers != false
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, keep_headers?, nil)
+
+    for {type, data} <- events do
+      :ok = Mint.StreamResponseProcess.consume(pid, type, data)
+    end
+
+    # A finished reply may already have stopped the process.
+    Mint.StreamResponseProcess.done(pid)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+    opts = [return_headers: return_headers]
+
+    case Mint.receive_data(%{stream | payload: payload}, opts) do
+      {:ok, replies, _headers} when type == :server_stream -> Enum.to_list(replies)
+      {:ok, replies} when type == :server_stream -> Enum.to_list(replies)
+      other -> other
+    end
+  end
+
+  # A server stream without headers to start with returns the error itself.
+  defp summarize(replies) when is_list(replies) do
+    Enum.flat_map(replies, fn
+      {:ok, _} -> [:message]
+      {:error, %GRPC.RPCError{status: status}} -> [error: status]
+      {:error, %GRPC.RPCError{status: status}, _metadata} -> [error: status]
+      {:error, reason} -> [error: reason]
+      {kind, _} when kind in [:headers, :trailers] -> []
+    end)
+  end
+
+  defp summarize(other), do: summarize([other])
+
+  defp strip_metadata({:error, error, _metadata}), do: {:error, error}
+  defp strip_metadata(result), do: result
+
+  for type <- [:server_stream, :bidirectional_stream] do
+    test "#{type} releases the process when the first item is an error" do
+      stream = build(:client_stream, grpc_type: unquote(type))
+      {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+      monitor = Process.monitor(pid)
+      payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+      :ok = Mint.StreamResponseProcess.consume(pid, :headers, [{"grpc-status", "5"}])
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:error, %GRPC.RPCError{status: 5}} =
+               Mint.receive_data(%{stream | payload: payload}, [])
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+    end
+  end
+
+  test "the returned stream remembers EOF even for a late reader" do
+    stream = build(:client_stream, grpc_type: :server_stream)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+
+    :ok =
+      Mint.StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
+
+    :ok = Mint.StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
+    {:ok, replies} = Mint.receive_data(%{stream | payload: payload}, [])
+    assert Enum.to_list(replies) == []
+    assert Enum.to_list(replies) == []
+  end
+
+  test "a replacement reader of a bidi reply gets the error a killed reader was waiting for" do
+    stream = build(:client_stream, grpc_type: :bidirectional_stream)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+    content_type = [{"content-type", "application/grpc"}]
+    :ok = Mint.StreamResponseProcess.consume(pid, :headers, content_type)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+    {:ok, replies} = Mint.receive_data(%{stream | payload: payload}, [])
+    :erlang.trace(pid, true, [:receive])
+
+    read = fn ->
+      reader = spawn(fn -> Enum.to_list(replies) end)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}
+      reader
+    end
+
+    abandoned = read.()
+    monitor = Process.monitor(abandoned)
+    Process.exit(abandoned, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^abandoned, :killed}
+
+    replacement = Task.async(fn -> Enum.to_list(replies) end)
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}
+
+    error = GRPC.RPCError.exception(:unavailable, "lost")
+    :ok = Mint.StreamResponseProcess.consume(pid, :error, error)
+    :ok = Mint.StreamResponseProcess.done(pid)
+
+    assert [{:error, %GRPC.RPCError{status: 14}}] = Task.await(replacement)
   end
 
   describe "receive_data/2 - connection errors from the stream response process" do

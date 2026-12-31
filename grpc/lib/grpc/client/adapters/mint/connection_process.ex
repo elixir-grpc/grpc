@@ -245,14 +245,18 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
     def handle_call({:cancel_request, request_ref}, _from, state)
         when State.has_request_ref(state, request_ref) do
-      state = process_response({:done, request_ref}, state)
+      state
+      |> State.stream_response_pid(request_ref)
+      |> StreamResponseProcess.cancel()
+
+      state = drop_request(state, request_ref)
 
       case Mint.HTTP2.cancel_request(state.conn, request_ref) do
         {:ok, conn} ->
           {:reply, :ok, State.update_conn(state, conn)}
 
         {:error, conn, error} ->
-          {:reply, {:error, error}, State.update_conn(state, conn),
+          {:reply, {:error, error}, retire_connection(state, conn),
            {:continue, :check_connection_status}}
       end
     end
@@ -475,8 +479,15 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
       case Mint.HTTP2.cancel_request(state.conn, request_ref) do
         {:ok, conn} -> State.update_conn(state, conn)
-        {:error, conn, _error} -> State.update_conn(state, conn)
+        {:error, conn, _error} -> retire_connection(state, conn)
       end
+    end
+
+    # A failed reset can leave a stream registered in an otherwise open Mint
+    # connection. Let the normal connection status check fail outstanding RPCs.
+    defp retire_connection(state, conn) do
+      {:ok, closed} = Mint.HTTP.close(conn)
+      State.update_conn(state, closed)
     end
 
     defp cancel_dead_stream(state, request_ref, pid, reason) do
@@ -490,12 +501,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         reason: reason
       })
 
-      state = drop_request(state, request_ref)
-
-      case Mint.HTTP2.cancel_request(state.conn, request_ref) do
-        {:ok, conn} -> State.update_conn(state, conn)
-        {:error, conn, _error} -> State.update_conn(state, conn)
-      end
+      cancel_refused_stream(state, request_ref)
     end
 
     defp drop_request(state, request_ref) do
@@ -535,17 +541,20 @@ if Code.ensure_loaded?(Mint.HTTP) do
           fail_unsendable_stream(state, conn, request_ref, from)
 
         {:error, conn, error} ->
-          if from != nil do
-            # We need an explicit reply here because the process that called this GenServer
-            # isn't the same one that's expecting the reply.
-            GenServer.reply(from, {:error, error})
-          else
-            state
-            |> State.stream_response_pid(request_ref)
-            |> StreamResponseProcess.consume(:error, error)
-          end
+          state = State.update_conn(state, conn)
 
-          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
+          state =
+            if from != nil do
+              # We need an explicit reply here because the process that called this GenServer
+              # isn't the same one that's expecting the reply.
+              GenServer.reply(from, {:error, error})
+
+              state
+            else
+              fail_unsent_request(state, request_ref, error)
+            end
+
+          {:noreply, state, {:continue, :check_connection_status}}
       end
     end
 
@@ -564,16 +573,29 @@ if Code.ensure_loaded?(Mint.HTTP) do
           fail_unsendable_stream(state, conn, request_ref, from)
 
         {:error, conn, error} ->
-          if not send_eof? do
-            GenServer.reply(from, {:error, error})
-          else
-            state
-            |> State.stream_response_pid(request_ref)
-            |> StreamResponseProcess.consume(:error, error)
-          end
+          state = State.update_conn(state, conn)
 
-          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
+          state =
+            if not send_eof? do
+              GenServer.reply(from, {:error, error})
+
+              state
+            else
+              fail_unsent_request(state, request_ref, error)
+            end
+
+          {:noreply, state, {:continue, :check_connection_status}}
       end
+    end
+
+    # Nobody waits for this send, so the error ends the reply and the request is
+    # reset here. The connection itself may still be usable.
+    defp fail_unsent_request(state, request_ref, error) do
+      state
+      |> State.stream_response_pid(request_ref)
+      |> StreamResponseProcess.consume(:error, error)
+
+      cancel_refused_stream(state, request_ref)
     end
 
     # After GOAWAY, Mint takes no more request body for any stream, not even `:eof`,
@@ -639,36 +661,19 @@ if Code.ensure_loaded?(Mint.HTTP) do
       metadata = Map.put(state.telemetry_metadata, :reason, reason)
       Telemetry.execute(:down, %{streams_terminated: count}, metadata)
 
-      new_state =
-        state.request_stream_queue
-        |> :queue.to_list()
-        |> Enum.reduce(state, fn {request_ref, _, _} = request, acc_state ->
-          case request do
-            {ref, _body, nil} ->
-              acc_state
-              |> State.stream_response_pid(ref)
-              |> end_stream_response(@connection_closed_error)
+      # Several sends can be waiting on one stream. Reply to every sender,
+      # then finish each request and remove its monitor exactly once.
+      for {_, _, from} <- :queue.to_list(state.request_stream_queue), not is_nil(from) do
+        GenServer.reply(from, {:error, @connection_closed_error})
+      end
 
-            {ref, _body, from} ->
-              acc_state
-              |> State.stream_response_pid(ref)
-              |> end_stream_response(@connection_closed_error)
-
-              GenServer.reply(from, {:error, @connection_closed_error})
-          end
-
-          {_request_data, new_state} = State.pop_ref(acc_state, request_ref)
-          new_state
+      clean_state =
+        Enum.reduce(state.requests, State.update_request_stream_queue(state, :queue.new()), fn
+          {ref, request}, acc ->
+            end_stream_response(request.stream_response_pid, @connection_closed_error)
+            {_, acc} = State.pop_ref(acc, ref)
+            acc
         end)
-
-      new_state.requests
-      |> Enum.each(fn {ref, _} ->
-        new_state
-        |> State.stream_response_pid(ref)
-        |> end_stream_response(@connection_closed_error)
-      end)
-
-      clean_state = State.update_request_stream_queue(%{new_state | requests: %{}}, :queue.new())
 
       if count > 0, do: emit_streams(clean_state)
 
