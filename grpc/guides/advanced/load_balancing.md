@@ -15,10 +15,14 @@ the resolver's service config takes precedence.
     available backends, successive calls use A, B, A, B. A streaming RPC stays
     on the backend selected when it started.
 
-When Gun loses a connection, the client can route new calls to another backend
-while Gun reconnects. Once the connection is ready again, the client can use
+When a connection drops, the client can route new calls to another backend
+while the adapter reconnects. Once the connection is ready again, the client can use
 it for new calls. A call already sent to the failed backend can still return
 `UNAVAILABLE`. The load balancer does not replay it.
+
+If all backends go down, use `GRPC.Client.Connection.await_ready/2` to wait
+for the client to have a usable backend again. A transport's `:connected`
+telemetry event can arrive before the load balancer receives the update.
 
 ## Target Schemes and Resolvers
 

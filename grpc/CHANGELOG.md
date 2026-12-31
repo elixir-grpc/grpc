@@ -15,7 +15,7 @@
 
 ### Bug Fixes
 
-  * `pick_first` now respects resolver address order. Both `pick_first` and `round_robin` skip unavailable Gun connections while they reconnect and use them again after recovery (#257).
+  * `pick_first` now respects resolver address order. Both `pick_first` and `round_robin` skip unavailable backends while they reconnect and use them again after recovery (#257).
 
   * Gun reports `DEADLINE_EXCEEDED` when it processes a server `CANCEL` reset at or after the call deadline, even if its timer has yet to fire.
   * Gun detects missing final status and incomplete response frames when an HTTP/2 stream ends. A connection failure still returns `UNAVAILABLE`.

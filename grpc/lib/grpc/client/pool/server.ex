@@ -103,7 +103,7 @@ defmodule GRPC.Client.Pool.Server do
         # No usable connection (every one died or drains, and the pool could not open
         # a new one) differs from every connection being at its stream limit.
         if Implementation.usable_channel_count(state) == 0 do
-          {:reply, {:error, :no_connection}, state |> report_health() |> report_failed()}
+          {:reply, {:error, :no_connection}, report_health(state)}
         else
           {:reply, nil, report_health(state)}
         end
@@ -226,16 +226,6 @@ defmodule GRPC.Client.Pool.Server do
 
     %{state | health: health}
   end
-
-  # A pool that started empty, or stayed empty, changes nothing to report. The
-  # watcher may have had only this address then and have others now.
-  defp report_failed(%State{health: :failed, config: %Config{watcher: watcher} = config} = state)
-       when is_pid(watcher) do
-    send(watcher, {:elixir_grpc, :pool_health, config.pool_ref, :failed})
-    state
-  end
-
-  defp report_failed(state), do: state
 
   defp via_tuple(pool_ref) do
     {:via, Registry, {GRPC.Client.Pool.Registry, {__MODULE__, pool_ref}}}

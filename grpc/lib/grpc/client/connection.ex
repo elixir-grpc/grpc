@@ -1239,6 +1239,10 @@ defmodule GRPC.Client.Connection do
   end
 
   defp connect_new_channels(new_addresses, added, adapter, opts, state, real_channels) do
+    wait_for_pool? = length(new_addresses) > 1
+    opts = Keyword.put(opts, :wait_for_pool, wait_for_pool?)
+    expanding? = wait_for_pool? and map_size(state.real_channels) == 1
+
     Enum.reduce(new_addresses, real_channels, fn %{address: host, port: port} = address,
                                                  channels ->
       key = build_address_key(host, port)
@@ -1247,7 +1251,8 @@ defmodule GRPC.Client.Connection do
       should_connect =
         MapSet.member?(added, key) or
           match?({:failed, _}, existing) or
-          not transport_alive?(existing)
+          not transport_alive?(existing) or
+          (expanding? and empty_pool?(existing))
 
       if should_connect do
         case existing do
@@ -1255,13 +1260,23 @@ defmodule GRPC.Client.Connection do
           _ -> :ok
         end
 
-        opts = Keyword.put(opts, :wait_for_pool, length(new_addresses) > 1)
         Map.put(channels, key, dial(state.virtual_channel, address, opts, adapter))
       else
         channels
       end
     end)
   end
+
+  # A single address can keep an empty pool and dial on checkout. Once there
+  # are alternatives, check it before the first pick from the expanded list.
+  defp empty_pool?({:connected, %Channel{pool: ref}}) when is_reference(ref) do
+    case Pool.health(ref) do
+      {:error, _} -> true
+      _ -> false
+    end
+  end
+
+  defp empty_pool?(_entry), do: false
 
   defp rebalance_after_reconcile(real_channels, state) do
     connected = connected_channels(real_channels, state.desired_addresses)

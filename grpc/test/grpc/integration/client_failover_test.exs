@@ -35,7 +35,7 @@ defmodule GRPC.Integration.ClientFailoverTest do
   # Gun reconnects by itself. Mint does so only with `:retry`, and without it the
   # client redials the address.
   modes = [
-    {"Gun", Gun, [retry_timeout: 100]},
+    {"Gun", Gun, [await_timeout: 1_000]},
     {"Mint", Mint, []},
     {"Mint with :retry", Mint, [retry: :infinity]}
   ]
@@ -96,6 +96,17 @@ defmodule GRPC.Integration.ClientFailoverTest do
         eventually(fn -> replies(channel, 1) == %{"one" => 1} end)
       end
     end
+  end
+
+  test "adding a backend skips an empty pool on the first call", %{one: one, two: two} do
+    Application.put_env(:grpc, :pool_enabled, true)
+    channel = connect([one], :pick_first, adapter: Mint)
+    assert replies(channel, 1) == %{"one" => 1}
+    GRPC.Server.stop(One)
+    eventually(fn -> replies(channel, 1) == %{unavailable: 1} end)
+
+    update(channel, [one, two])
+    assert replies(channel, 3) == %{"two" => 3}
   end
 
   test "a multi-slot pool dials a dead address once", %{one: one} do
@@ -174,7 +185,9 @@ defmodule GRPC.Integration.ClientFailoverTest do
     end
   end
 
-  defp eventually(fun, attempts \\ 200) do
+  defp eventually(fun), do: eventually(fun, 200)
+
+  defp eventually(fun, attempts) do
     cond do
       fun.() ->
         :ok

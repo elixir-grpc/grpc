@@ -53,7 +53,8 @@ defmodule GRPC.Client.Pool do
   end
 
   # Waits for the first dials. Each one is bounded by the adapter's connect timeout.
-  defp health(pool_ref) do
+  @doc false
+  def health(pool_ref) do
     case Registry.lookup(GRPC.Client.Pool.Registry, {GRPC.Client.Pool.Server, pool_ref}) do
       [{pool_pid, _}] -> GenServer.call(pool_pid, :health, :infinity)
       [] -> {:error, :no_connection}
@@ -98,8 +99,12 @@ defmodule GRPC.Client.Pool do
         end
 
       [] ->
-        nil
+        {:error, :no_connection}
     end
+  catch
+    # A failed address can leave the rotation between the pick and checkout.
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal, :shutdown] ->
+      {:error, :no_connection}
   end
 
   @spec checkin(reference(), GRPC.Client.Pool.Server.State.Channel.t(), reference() | nil) :: :ok
