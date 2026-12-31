@@ -154,7 +154,6 @@ defmodule GRPC.Client.Connection do
   """
   use GenServer
   alias GRPC.Channel
-  alias GRPC.Client.Adapter
   alias GRPC.Client.Connection.EndpointResolver
   alias GRPC.Client.Pool
 
@@ -1570,20 +1569,18 @@ defmodule GRPC.Client.Connection do
       end
     else
       case adapter.connect(channel, opts[:adapter_opts]) do
-        {:ok, connected} -> {watch_channel(connected), connected}
-        {:error, reason} -> {:failed, reason}
+        {:ok, %Channel{adapter_payload: %{conn_pid: pid}} = connected} when is_pid(pid) ->
+          Process.monitor(pid)
+          {:connected, connected}
+
+        {:ok, connected} ->
+          {:connected, connected}
+
+        {:error, reason} ->
+          {:failed, reason}
       end
     end
   end
-
-  # The transport may be linked to this process (Mint) or owned by the adapter's
-  # supervisor (Gun); a monitor is the only death signal that covers both.
-  defp watch_channel(%Channel{adapter_payload: %{conn_pid: pid}} = channel) when is_pid(pid) do
-    Process.monitor(pid)
-    channel |> Adapter.transport_status(self()) |> entry_status()
-  end
-
-  defp watch_channel(_channel), do: :connected
 
   defp entry_status(:up), do: :connected
   defp entry_status(:down), do: :down

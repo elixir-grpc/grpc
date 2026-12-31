@@ -1,7 +1,6 @@
 defmodule GRPC.Client.Pool.Implementation do
   @moduledoc false
 
-  alias GRPC.Client.Adapter
   alias GRPC.Client.Pool.Config
   alias GRPC.Client.Pool.Server.State
   alias GRPC.Client.Pool.HealthCheck.DynamicSupervisor
@@ -54,8 +53,7 @@ defmodule GRPC.Client.Pool.Implementation do
           channel: channel,
           id: channel_id,
           open_streams: 0,
-          monitor_ref: monitor_connection(channel),
-          down: Adapter.transport_status(channel, self()) == :down
+          monitor_ref: monitor_connection(channel)
         }
 
         if config.health_check_enabled do

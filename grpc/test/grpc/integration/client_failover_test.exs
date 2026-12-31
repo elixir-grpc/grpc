@@ -137,15 +137,19 @@ defmodule GRPC.Integration.ClientFailoverTest do
     refute_received :dial
   end
 
-  test "a Gun connection keeps one watcher", %{one: one} do
-    Application.put_env(:grpc, :pool_enabled, false)
-    channel = connect([one], :pick_first, adapter: Gun)
+  test "a reused Gun connection reports transport loss to its new owner", %{one: one} do
+    channel = %GRPC.Channel{host: "127.0.0.1", port: one, ref: make_ref(), adapter: Gun}
+    {:ok, original} = Task.async(fn -> Gun.connect(channel, []) end) |> Task.await()
+    on_exit(fn -> Gun.disconnect(original) end)
+    %{conn_pid: pid} = original.adapter_payload
 
-    {:ok, %{adapter_payload: %{conn_pid: pid}} = real} =
-      GRPC.Client.Connection.pick_channel(channel)
+    assert {:ok, %{adapter_payload: %{conn_pid: ^pid}}} = Gun.connect(channel, [])
+    GRPC.Server.stop(One)
+    assert_receive {:elixir_grpc, :transport, ^pid, :down}, 5_000
+    assert {:error, :not_connected} = Gun.connect(channel, [])
 
-    assert Gun.watch_transport(real, self()) == :up
-    assert :sys.get_state(pid).watcher == self()
+    {:ok, _, ^one} = GRPC.Server.start(One, one)
+    assert_receive {:elixir_grpc, :transport, ^pid, :up}, 5_000
   end
 
   defp connect(ports, policy, opts) do

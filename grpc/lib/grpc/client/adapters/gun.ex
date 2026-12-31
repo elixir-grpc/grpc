@@ -211,11 +211,6 @@ if Code.ensure_loaded?(:gun) do
     end
 
     @impl true
-    def watch_transport(%{adapter_payload: %{conn_pid: conn_pid}}, watcher) do
-      ConnectionProcess.watch(conn_pid, watcher)
-    end
-
-    @impl true
     def disconnect(%{adapter_payload: %{conn_pid: conn_pid}} = channel)
         when is_pid(conn_pid) do
       :ok = ConnectionProcess.disconnect(conn_pid)
