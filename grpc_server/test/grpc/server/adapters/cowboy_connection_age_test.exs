@@ -40,12 +40,24 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
       assert ConnectionAge.configure(opts) == opts
     end
 
-    test "maps the grace to Cowboy's goaway_complete_timeout" do
+    test "only age rotation changes the default drain timeout" do
+      for opts <- [%{max_connection_idle: 100}, %{max_connection_age: :infinity}] do
+        assert ConnectionAge.configure(opts) == opts
+      end
+
+      assert %{goaway_complete_timeout: :infinity} =
+               ConnectionAge.configure(%{max_connection_age: 100})
+    end
+
+    test "only finite grace overrides an explicit Cowboy drain timeout" do
+      opts = %{max_connection_age: 1_000, goaway_complete_timeout: 500}
+      assert ConnectionAge.configure(opts) == opts
+
+      infinite = Map.put(opts, :max_connection_age_grace, :infinity)
+      assert ConnectionAge.configure(infinite) == infinite
+
       assert %{goaway_complete_timeout: 250} =
-               ConnectionAge.configure(%{
-                 max_connection_age: 1_000,
-                 max_connection_age_grace: 250
-               })
+               ConnectionAge.configure(Map.put(opts, :max_connection_age_grace, 250))
     end
 
     test "rejects values that are not :infinity or a positive integer" do
@@ -115,32 +127,6 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
   end
 
   describe "with :max_connection_age set" do
-    test "sends GOAWAY, lets an open RPC finish, then closes the connection" do
-      run_aged_server(fn port ->
-        conn = h2_connect(port)
-        conn = send_get_feature(conn, 1)
-        assert_receive {:in_flight, rpc}, @ceiling
-
-        # The first GOAWAY allows new streams to arrive. The second names the last real one.
-        {conn, {:goaway, @max_stream_id, :no_error, _}} = next_frame(conn, &goaway?/1)
-        {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?/1)
-
-        # The RPC is still open when GOAWAY arrives, and it finishes before the grace ends.
-        assert Process.alive?(rpc)
-        send(rpc, :release)
-
-        # cowlib 2.22 adds the flow size as a fifth element of a DATA frame.
-        {conn, data_frame} = next_frame(conn, &match?({:data, 1, _, _, _}, &1))
-        body = elem(data_frame, 3)
-        assert {:ok, %Routeguide.Feature{name: "done"}} = decode_reply(body)
-
-        {conn, {:headers, 1, :fin, _, _}} =
-          next_frame(conn, &match?({:headers, 1, :fin, _, _}, &1))
-
-        assert :closed = next_frame(conn, fn _ -> false end)
-      end)
-    end
-
     for {label, grace_opts} <- [
           {"omitted", []},
           {":infinity", [max_connection_age_grace: :infinity]}
@@ -152,7 +138,8 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
           assert_receive {:in_flight, rpc}, @ceiling
           rpc_ref = Process.monitor(rpc)
 
-          {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?(&1, 1))
+          {conn, {:goaway, @max_stream_id, :no_error, _}} = next_frame(conn, &goaway?/1)
+          {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?/1)
           refute_receive {:DOWN, ^rpc_ref, :process, ^rpc, _reason}, @past_cowboy_default
           send(rpc, :release)
 
@@ -166,6 +153,20 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
           assert :closed = next_frame(conn, fn _ -> false end)
         end)
       end
+    end
+
+    @tag timeout: 15_000
+    test "stopping the listener ends an infinite drain even if the RPC never returns" do
+      # run_aged_server stops the listener as soon as the callback returns.
+      {rpc, ref} =
+        run_aged_server(fn port ->
+          conn = h2_connect(port) |> send_get_feature(1)
+          assert_receive {:in_flight, rpc}, @ceiling
+          {_, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?(&1, 1))
+          {rpc, Process.monitor(rpc)}
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^rpc, _}, @ceiling
     end
 
     test "closes the connection when the grace ends, and stops the RPC that is still open" do
@@ -223,10 +224,7 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
       :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false, nodelay: true])
 
     on_exit(fn -> :gen_tcp.close(socket) end)
-    # Without the ack, Cowboy's :settings_timeout closes a long-lived connection.
-    :ok =
-      :gen_tcp.send(socket, [@preface, :cow_http2.settings(%{}), :cow_http2.settings_ack()])
-
+    :ok = :gen_tcp.send(socket, [@preface, :cow_http2.settings(%{})])
     %{socket: socket, buffer: <<>>, hpack: :cow_hpack.init()}
   end
 

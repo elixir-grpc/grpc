@@ -33,9 +33,17 @@ defmodule GRPC.Server.Adapters.Cowboy.ConnectionAge do
     check_option!(opts, :max_connection_age_grace)
     check_option!(opts, :max_connection_idle)
 
-    case Map.get(opts, :max_connection_age_grace, :infinity) do
-      :infinity -> opts
-      grace -> Map.put(opts, :goaway_complete_timeout, grace)
+    case opts do
+      %{max_connection_age_grace: grace} when is_integer(grace) ->
+        Map.put(opts, :goaway_complete_timeout, grace)
+
+      %{max_connection_age: age} when is_integer(age) ->
+        # Cowboy otherwise ends the drain after 3 seconds. Ranch bounds listener shutdown
+        # separately, even when Cowboy waits indefinitely for accepted streams.
+        Map.put_new(opts, :goaway_complete_timeout, :infinity)
+
+      _ ->
+        opts
     end
   end
 
