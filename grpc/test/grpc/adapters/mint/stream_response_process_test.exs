@@ -1,567 +1,312 @@
 defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
-  use GRPC.Client.DataCase
+  use GRPC.Client.DataCase, async: true
   use ExUnit.Parameterized
 
   alias GRPC.Client.Adapters.Mint.StreamResponseProcess
+  alias GRPC.Client.ErrorMetadata
 
-  setup do
-    state = %{
-      buffer: "",
-      done: false,
-      from: nil,
-      grpc_stream: build(:client_stream, grpc_type: :server_stream),
-      frames: nil,
-      responses: :queue.new(),
-      compressor: nil,
-      headers: %{},
-      grpc_status: :awaiting_headers,
-      deadline: nil,
-      send_headers_or_trailers: false
-    }
+  @hello <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
+  @bye <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
+  @content_type {"content-type", "application/grpc+proto"}
+  @ok [{"grpc-status", "0"}]
+  @not_found [{"grpc-status", "5"}, {"grpc-message", "gone"}]
 
-    %{state: state}
-  end
+  describe "messages" do
+    test "are delivered in order however the frames arrive" do
+      for chunks <- [
+            [@hello, @bye, @hello],
+            [@hello <> @bye <> @hello],
+            [binary_part(@hello, 0, 10), binary_part(@hello, 10, 7) <> @bye <> @hello],
+            [@hello <> @bye <> binary_part(@hello, 0, 3), binary_part(@hello, 3, 14)],
+            for(<<byte <- @hello <> @bye <> @hello>>, do: <<byte>>)
+          ] do
+        events = Enum.map(chunks, &{:data, &1})
 
-  describe "handle_call/3 - data" do
-    setup do
-      part_1 = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108>>
-      part_2 = <<108, 111, 32, 76, 117, 105, 115>>
-      full_message = part_1 <> part_2
-      %{data: {part_1, part_2, full_message}}
+        assert replies(events ++ [:done], metadata?: false) ==
+                 [ok: hello(), ok: bye(), ok: hello()]
+      end
     end
 
-    test "append message to buffer when message is incomplete", %{
-      state: state,
-      data: {part1, _, _}
-    } do
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, part1}}, self(), state)
+    test "are decompressed with the encoding of the headers" do
+      message = :zlib.gzip(Protobuf.encode(hello()))
+      frame = <<1, byte_size(message)::32, message::binary>>
+      events = [headers: [@content_type, {"grpc-encoding", "gzip"}], data: frame, trailers: @ok]
 
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == part1
+      assert replies(events ++ [:done], metadata?: false) == [ok: hello()]
     end
-
-    test "decode full message when incoming date is complete", %{
-      state: state,
-      data: {_, _, full_message}
-    } do
-      expected_response_message = {:ok, build(:hello_reply_rpc)}
-
-      response =
-        StreamResponseProcess.handle_call(
-          {:consume_response, {:data, full_message}},
-          self(),
-          state
-        )
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == <<>>
-      assert :queue.to_list(new_state.responses) == [expected_response_message]
-    end
-
-    test "append incoming message to existing buffer", %{state: state, data: {part1, part2, _}} do
-      state = %{state | buffer: part1}
-      expected_response_message = {:ok, build(:hello_reply_rpc)}
-
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, part2}}, self(), state)
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == <<>>
-      assert :queue.to_list(new_state.responses) == [expected_response_message]
-    end
-
-    test "decode message and put rest on buffer", %{state: state, data: {_, _, full}} do
-      extra_data = <<0, 1, 2>>
-      data = full <> extra_data
-      expected_response_message = {:ok, build(:hello_reply_rpc)}
-
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, data}}, self(), state)
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == extra_data
-      assert :queue.to_list(new_state.responses) == [expected_response_message]
-    end
-
-    test "decodes all complete messages when a single chunk contains two full messages", %{
-      state: state
-    } do
-      hello_luis = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      bye_luis = <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
-      combined = hello_luis <> bye_luis
-
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, combined}}, self(), state)
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == <<>>
-
-      assert :queue.to_list(new_state.responses) == [
-               {:ok, build(:hello_reply_rpc)},
-               {:ok, build(:bye_reply_rpc)}
-             ]
-    end
-
-    test "decodes all complete messages and retains the incomplete tail in the buffer", %{
-      state: state
-    } do
-      hello_luis = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      bye_luis = <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
-      # first 10 bytes of hello_luis — not enough to form a third full message
-      partial = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108>>
-      combined = hello_luis <> bye_luis <> partial
-
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, combined}}, self(), state)
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == partial
-
-      assert :queue.to_list(new_state.responses) == [
-               {:ok, build(:hello_reply_rpc)},
-               {:ok, build(:bye_reply_rpc)}
-             ]
-    end
-
-    test "decodes all complete messages when a single chunk contains three full messages", %{
-      state: state
-    } do
-      hello_luis = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      bye_luis = <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
-      combined = hello_luis <> bye_luis <> hello_luis
-
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:data, combined}}, self(), state)
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert new_state.buffer == <<>>
-
-      assert :queue.to_list(new_state.responses) == [
-               {:ok, build(:hello_reply_rpc)},
-               {:ok, build(:bye_reply_rpc)},
-               {:ok, build(:hello_reply_rpc)}
-             ]
-    end
-  end
-
-  describe "handle_call/3 - headers/trailers" do
-    test_with_params(
-      "put error in responses when incoming headers has error status",
-      %{state: state},
-      fn %{type: type, is_header_enabled: header_enabled?} ->
-        state = %{state | send_headers_or_trailers: header_enabled?}
-
-        headers = [
-          {"content-length", "0"},
-          {"content-type", "application/grpc+proto"},
-          {"grpc-message", "Internal Server Error"},
-          {"grpc-status", "2"},
-          {"server", "Cowboy"}
-        ]
-
-        response =
-          StreamResponseProcess.handle_call(
-            {:consume_response, {type, headers}},
-            self(),
-            state
-          )
-
-        error = %GRPC.RPCError{message: "Internal Server Error", status: 2}
-
-        # The metadata is kept only for a call that asks for headers.
-        expected_error =
-          if header_enabled? do
-            metadata = %GRPC.Client.ErrorMetadata{headers: %{}, trailers: Map.new(headers)}
-            {:error, {error, metadata}}
-          else
-            {:error, error}
-          end
-
-        assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.to_list(finish_headers(type, new_state).responses) == [expected_error]
-      end,
-      do: [
-        {%{type: :headers, is_header_enabled: false}},
-        {%{type: :headers, is_header_enabled: true}},
-        {%{type: :trailers, is_header_enabled: true}},
-        {%{type: :trailers, is_header_enabled: false}}
-      ]
-    )
 
     test_with_params(
-      "append headers to response when headers are enabled",
-      %{state: state},
-      fn type ->
-        state = %{state | send_headers_or_trailers: true}
+      "are refused when compressed without a matching grpc-encoding",
+      fn extra ->
+        message = Protobuf.encode(hello())
+        {:ok, pid} = start(accepted_compressors: [])
 
-        headers = [
-          {"content-length", "0"},
-          {"content-type", "application/grpc+proto"},
-          {"grpc-message", ""},
-          {"grpc-status", "0"},
-          {"server", "Cowboy"}
-        ]
+        assert [:ok, :ok, :cancel, :cancel] ==
+                 send_events(pid,
+                   headers: [@content_type | extra],
+                   data: @hello,
+                   data: <<1, byte_size(message)::32, message::binary>>,
+                   data: @bye
+                 )
 
-        response =
-          StreamResponseProcess.handle_call(
-            {:consume_response, {type, headers}},
-            self(),
-            state
-          )
-
-        expected_response = {type, Map.new(headers)}
-
-        assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.to_list(finish_headers(type, new_state).responses) == [expected_response]
+        assert [ok: reply, error: %GRPC.RPCError{status: 13}] = read(pid)
+        assert reply == hello()
       end,
-      do: [{:headers}, {:trailers}]
+      do: [{[]}, {[{"grpc-encoding", "identity"}]}, {[{"grpc-encoding", "suzana"}]}]
     )
+  end
 
-    test_with_params(
-      "skip produce headers when flag is disabled and there are no errors",
-      %{state: state},
-      fn type ->
-        headers = [
-          {"content-length", "0"},
-          {"content-type", "application/grpc+proto"},
-          {"grpc-message", ""},
-          {"grpc-status", "0"},
-          {"server", "Cowboy"}
-        ]
+  describe "status" do
+    test "a successful reply has its headers and trailers when asked for" do
+      events = [headers: [@content_type], data: @hello, trailers: @ok]
 
-        response =
-          StreamResponseProcess.handle_call(
-            {:consume_response, {type, headers}},
-            self(),
-            state
-          )
+      assert replies(events ++ [:done], metadata?: true) == [
+               headers: Map.new([@content_type]),
+               ok: hello(),
+               trailers: Map.new(@ok)
+             ]
 
-        assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-        assert :queue.is_empty(finish_headers(type, new_state).responses)
-      end,
-      do: [{:headers}, {:trailers}]
-    )
-
-    test "add compressor to state when incoming headers match available compressor", %{
-      state: state
-    } do
-      headers = [
-        {"content-length", "0"},
-        {"content-type", "application/grpc+proto"},
-        {"grpc-message", ""},
-        {"grpc-status", "0"},
-        {"server", "Cowboy"},
-        {"grpc-encoding", "gzip"}
-      ]
-
-      response =
-        StreamResponseProcess.handle_call(
-          {:consume_response, {:headers, headers}},
-          self(),
-          state
-        )
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert GRPC.Compressor.Gzip == new_state.compressor
+      assert replies(events ++ [:done], metadata?: false) == [ok: hello()]
     end
 
-    test "don't update compressor when unsupported compressor is returned by the server", %{
-      state: state
-    } do
-      headers = [
-        {"content-length", "0"},
-        {"content-type", "application/grpc+proto"},
-        {"grpc-message", ""},
-        {"grpc-status", "0"},
-        {"server", "Cowboy"},
-        {"grpc-encoding", "suzana"}
-      ]
+    test "a failed reply carries metadata only when asked for" do
+      error = GRPC.RPCError.exception(5, "gone")
+      trailers = Map.new(@not_found)
+      trailers_only = [headers: @not_found]
+      with_headers = [headers: [@content_type], trailers: @not_found]
 
-      response =
-        StreamResponseProcess.handle_call(
-          {:consume_response, {:headers, headers}},
-          self(),
-          state
-        )
+      for {events, headers} <- [{trailers_only, %{}}, {with_headers, Map.new([@content_type])}] do
+        assert List.last(replies(events ++ [:done], metadata?: false)) == {:error, error}
 
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert nil == new_state.compressor
+        assert List.last(replies(events ++ [:done], metadata?: true)) ==
+                 {:error, {error, %ErrorMetadata{headers: headers, trailers: trailers}}}
+      end
+    end
+
+    test "headers with an OK status and nothing after them are the whole reply" do
+      headers = [@content_type | @ok]
+
+      assert replies([{:headers, headers}, :done], metadata?: true) ==
+               [headers: Map.new(headers)]
+
+      assert replies([{:headers, headers}, :done], metadata?: false) == []
+    end
+
+    test "a status in the headers is not final when data follows" do
+      headers = [@content_type | @ok]
+
+      assert [ok: _, error: %GRPC.RPCError{status: 2, message: message}] =
+               replies([headers: headers, data: @hello] ++ [:done], metadata?: false)
+
+      assert message == "Response ended without grpc-status"
+
+      assert [ok: _, error: %GRPC.RPCError{status: 5}] =
+               replies([headers: headers, data: @hello, trailers: @not_found] ++ [:done],
+                 metadata?: false
+               )
+    end
+
+    test "trailers without a status do not end the reply with success" do
+      events = [headers: [@content_type], data: @hello, trailers: [{"x-a", "b"}]]
+
+      assert [
+               headers: _,
+               ok: _,
+               trailers: %{"x-a" => "b"},
+               error: %GRPC.RPCError{status: 2}
+             ] = replies(events ++ [:done], metadata?: true)
+    end
+
+    test "an OK status after half a message is an error" do
+      events = [headers: [@content_type], data: binary_part(@hello, 0, 9), trailers: @ok]
+
+      assert [error: %GRPC.RPCError{status: 13, message: "Incomplete gRPC response message"}] =
+               replies(events ++ [:done], metadata?: false)
+    end
+
+    test "done before anything else is an empty reply" do
+      assert replies([:done], metadata?: true) == []
+    end
+
+    test "data before headers is delivered and done ends it" do
+      assert replies([{:data, @hello}, :done], metadata?: true) == [ok: hello()]
     end
   end
 
-  defp finish_headers(:headers, state) do
-    assert :queue.is_empty(state.responses)
+  describe "errors" do
+    test "a transport error is reported once" do
+      events = [headers: [@content_type], data: @hello, error: :first]
 
-    {:reply, :ok, state, _} =
-      StreamResponseProcess.handle_call({:consume_response, :done}, self(), state)
+      assert replies(events ++ [:done, :done], metadata?: false) ==
+               [ok: hello(), error: :first]
+    end
 
-    state
-  end
+    test "an error after the reply has ended is ignored" do
+      events = [headers: [@content_type], trailers: @ok]
 
-  defp finish_headers(:trailers, state), do: state
+      assert replies(events ++ [:done, {:error, :late}, :done], metadata?: true) ==
+               [headers: Map.new([@content_type]), trailers: Map.new(@ok)]
+    end
 
-  describe "handle_call/3 - errors" do
-    test "add error tuple to responses", %{state: state} do
-      error = {:error, "howdy"}
+    test "stream resets are mapped" do
+      reset = fn reason ->
+        %Mint.HTTPError{module: Mint.HTTP2, reason: {:server_closed_request, reason}}
+      end
 
-      response =
-        StreamResponseProcess.handle_call(
-          {:consume_response, error},
-          self(),
-          state
-        )
+      assert [error: %GRPC.RPCError{status: 14}] =
+               replies([{:error, reset.(:refused_stream)}, :done], metadata?: false)
 
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert :queue.to_list(new_state.responses) == [error]
+      cancel = reset.(:cancel)
+      now = System.monotonic_time(:millisecond)
+
+      assert replies([{:error, cancel}, :done], metadata?: false) == [error: cancel]
+
+      assert replies([{:error, cancel}, :done], metadata?: false, deadline: now + 60_000) ==
+               [error: cancel]
+
+      assert replies([{:error, cancel}, :done], metadata?: false, deadline: now - 1) ==
+               [error: :deadline_exceeded]
     end
   end
 
-  describe "handle_call/3 - errors after done" do
-    test "ignore an error when the response has ended", %{state: state} do
-      state = %{state | done: true, responses: :queue.in({:trailers, %{}}, :queue.new())}
+  describe "delivery" do
+    test "a waiting reader gets each response as it arrives, then the end" do
+      {:ok, pid} = start([])
+      reader = blocked_reader(pid)
 
-      response =
-        StreamResponseProcess.handle_call({:consume_response, {:error, "late"}}, self(), state)
+      send_events(pid, data: @hello)
+      send_events(pid, data: @bye)
+      send_events(pid, [:done])
 
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert :queue.to_list(new_state.responses) == [{:trailers, %{}}]
+      assert Task.await(reader) == [ok: hello(), ok: bye()]
     end
 
-    test "the caller gets the reply, not a late error" do
-      {:ok, pid} =
-        StreamResponseProcess.start_link(
-          build(:client_stream, grpc_type: :server_stream),
-          true,
-          nil
-        )
+    test "a reader that comes after the end gets everything and the process stops" do
+      {:ok, pid} = start([])
+      monitor = Process.monitor(pid)
+      send_events(pid, data: @hello <> @bye, trailers: @ok)
+      send_events(pid, [:done])
 
-      StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
-      StreamResponseProcess.done(pid)
-      assert :ok == StreamResponseProcess.consume(pid, :error, "late")
-      StreamResponseProcess.done(pid)
-
-      assert [{:trailers, _}] =
-               pid |> StreamResponseProcess.build_stream(true, :infinity) |> Enum.to_list()
-    end
-  end
-
-  describe "handle_call/3 - done" do
-    test "set state to done", %{state: state} do
-      response =
-        StreamResponseProcess.handle_call(
-          {:consume_response, :done},
-          self(),
-          state
-        )
-
-      assert {:reply, :ok, new_state, {:continue, :produce_response}} = response
-      assert true == new_state.done
-    end
-  end
-
-  describe "handle_continue/2 - produce_response" do
-    test "noreply when process ref is empty", %{state: state} do
-      {:noreply, new_state} = StreamResponseProcess.handle_continue(:produce_response, state)
-      assert new_state == state
+      assert read(pid) == [ok: hello(), ok: bye()]
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
     end
 
-    test "send nil message to caller process (ends Elixir.Stream) when all responses are sent and stream has ended (done: true)",
-         %{state: state} do
-      state = %{state | from: {self(), :tag}, done: true}
-
-      {:stop, :normal, _new_state} =
-        StreamResponseProcess.handle_continue(:produce_response, state)
-
-      assert_receive {:tag, nil}
-    end
-
-    test "continue when there are no response to be sent and stream is not done yet", %{
-      state: state
-    } do
-      state = %{state | from: {self(), :tag}, done: false}
-      {:noreply, new_state} = StreamResponseProcess.handle_continue(:produce_response, state)
-      assert state == new_state
-    end
-
-    test "send response to caller when there are responses in the queue", %{state: state} do
-      state = %{state | from: {self(), :tag}, done: false, responses: :queue.from_list([1, 2])}
-      {:noreply, new_state} = StreamResponseProcess.handle_continue(:produce_response, state)
-      %{from: from, responses: responses} = new_state
-      assert is_nil(from)
-      assert :queue.to_list(responses) == [2]
-      assert_receive {:tag, 1}
-    end
-  end
-
-  describe "consume/3 and done/1 - process no longer alive" do
-    test "return an error instead of exiting the caller" do
+    test "a dead process is reported to the producer instead of exiting it" do
       pid = spawn(fn -> :ok end)
-      Process.exit(pid, :kill)
-      refute Process.alive?(pid)
+      monitor = Process.monitor(pid)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _}
 
       assert {:error, :noproc} == StreamResponseProcess.consume(pid, :data, <<0>>)
       assert {:error, :noproc} == StreamResponseProcess.done(pid)
     end
+
+    test "a stalled process does not hold the producer for long" do
+      {:ok, pid} = start([])
+      :sys.suspend(pid)
+
+      assert {:error, :timeout} == StreamResponseProcess.consume(pid, :data, @hello)
+    end
   end
 
-  test_with_params(
-    "rejects a compressed reply when grpc-encoding is absent or identity",
-    fn headers ->
-      reply = build(:hello_reply_rpc)
-      message = Protobuf.encode(reply)
+  describe "deadlines" do
+    test "a wait without a response ends with an error" do
+      {:ok, pid} = start([])
 
-      assert [ok: ^reply] = unary_response(headers, 0, message)
-      assert [error: %GRPC.RPCError{status: 13}] = unary_response(headers, 1, message)
-    end,
-    do: [{[]}, {[{"grpc-encoding", "identity"}]}]
-  )
-
-  defp unary_response(headers, flag, message) do
-    stream = build(:client_stream, accepted_compressors: [])
-    {:ok, pid} = StreamResponseProcess.start_link(stream, false, nil)
-    StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"} | headers])
-    frame = <<flag, byte_size(message)::32, message::binary>>
-
-    if StreamResponseProcess.consume(pid, :data, frame) == :ok do
-      StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
-      StreamResponseProcess.done(pid)
+      assert read(pid, 10) == [error: :deadline_exceeded]
     end
 
-    pid |> StreamResponseProcess.build_stream(true, :infinity) |> Enum.to_list()
+    test "a stalled process does not hold the reader" do
+      {:ok, pid} = start([])
+      :sys.suspend(pid)
+
+      assert read(pid, 10) == [error: :deadline_exceeded]
+
+      assert read(pid, {:deadline, System.monotonic_time(:millisecond)}) ==
+               [error: :deadline_exceeded]
+    end
+
+    test "a deadline covers the whole stream" do
+      {:ok, pid} = start(metadata?: true)
+      send_events(pid, headers: [@content_type], data: @hello)
+
+      at = System.monotonic_time(:millisecond) + 200
+
+      assert [headers: _, ok: _, error: :deadline_exceeded] = read(pid, {:deadline, at})
+      assert System.monotonic_time(:millisecond) >= at
+    end
   end
 
-  describe "build_stream/3" do
-    setup do
-      {:ok, pid} =
-        StreamResponseProcess.start_link(
-          build(:client_stream, grpc_type: :server_stream),
-          true,
-          nil
-        )
+  describe "a stopped process" do
+    test "ends the stream of a cancelled call, and exits any other reader" do
+      {:ok, pid} = start([])
+      GenServer.stop(pid)
 
-      %{pid: pid}
+      flag = :atomics.new(1, [])
+      cancelled = StreamResponseProcess.build_stream(pid, true, 100, flag)
+
+      assert catch_exit(Enum.to_list(cancelled))
+
+      :atomics.put(flag, 1, 1)
+      assert Enum.to_list(cancelled) == []
+      assert {:noproc, _} = catch_exit(read(pid))
     end
 
-    test "ends stream when done message is passed", %{pid: pid} do
-      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-      StreamResponseProcess.done(pid)
-      assert Enum.to_list(stream) == []
+    test "ends the stream of a reader cancelled while it waits" do
+      {:ok, pid} = start([])
+      flag = :atomics.new(1, [])
+      reader = blocked_reader(pid, flag)
+
+      :atomics.put(flag, 1, 1)
+      GenServer.stop(pid)
+
+      assert Task.await(reader) == []
     end
-
-    test "emits error tuple on stream when error is given to consume", %{pid: pid} do
-      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-      StreamResponseProcess.consume(pid, :error, "an error")
-      StreamResponseProcess.done(pid)
-      assert [error] = Enum.to_list(stream)
-      assert {:error, "an error"} == error
-    end
-
-    test "emits an ok tuple with data", %{pid: pid} do
-      data_to_consume = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-      StreamResponseProcess.consume(pid, :data, data_to_consume)
-      StreamResponseProcess.done(pid)
-      assert [data] = Enum.to_list(stream)
-      assert {:ok, build(:hello_reply_rpc)} == data
-    end
-
-    test "preserves response messages order", %{pid: pid} do
-      hello_luis =
-        <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-
-      bye_luis =
-        <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
-
-      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-      StreamResponseProcess.consume(pid, :data, hello_luis)
-      StreamResponseProcess.consume(pid, :data, bye_luis)
-      StreamResponseProcess.done(pid)
-
-      expected_elements =
-        [
-          ok: build(:hello_reply_rpc),
-          ok: build(:bye_reply_rpc)
-        ]
-
-      assert Enum.to_list(stream) == expected_elements
-    end
-
-    test "emits all messages when a single chunk contains multiple complete gRPC messages",
-         %{pid: pid} do
-      hello_luis = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      bye_luis = <<0, 0, 0, 0, 10, 10, 8, 66, 121, 101, 32, 76, 117, 105, 115>>
-      combined = hello_luis <> bye_luis
-
-      stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-
-      # A single consume call carrying both messages — previously only the
-      # first would have been decoded, causing the second to block.
-      StreamResponseProcess.consume(pid, :data, combined)
-      StreamResponseProcess.done(pid)
-
-      assert Enum.to_list(stream) == [
-               {:ok, build(:hello_reply_rpc)},
-               {:ok, build(:bye_reply_rpc)}
-             ]
-    end
-
-    test_with_params(
-      "emits headers to stream",
-      %{pid: pid},
-      fn type ->
-        headers = [
-          {"content-length", "0"},
-          {"content-type", "application/grpc+proto"},
-          {"grpc-message", ""},
-          {"grpc-status", "0"},
-          {"server", "Cowboy"}
-        ]
-
-        stream = StreamResponseProcess.build_stream(pid, true, :infinity)
-        StreamResponseProcess.consume(pid, type, headers)
-        StreamResponseProcess.done(pid)
-        assert [{response_type, response_headers}] = Enum.to_list(stream)
-        assert type == response_type
-
-        assert %{
-                 "content-length" => "0",
-                 "content-type" => "application/grpc+proto",
-                 "grpc-message" => "",
-                 "grpc-status" => "0",
-                 "server" => "Cowboy"
-               } == response_headers
-      end,
-      do: [{:headers}, {:trailers}]
-    )
   end
 
-  describe "build_stream/3 - deadline" do
-    setup do
-      {:ok, pid} =
-        StreamResponseProcess.start_link(
-          build(:client_stream, grpc_type: :server_stream),
-          true,
-          nil
-        )
+  defp start(opts) do
+    {metadata?, opts} = Keyword.pop(opts, :metadata?, false)
+    {deadline, opts} = Keyword.pop(opts, :deadline)
+    stream = build(:client_stream, [grpc_type: :server_stream] ++ opts)
+    StreamResponseProcess.start_link(stream, metadata?, deadline)
+  end
 
-      %{pid: pid}
-    end
+  # What a reader sees after all of `events` have arrived.
+  defp replies(events, opts) do
+    {:ok, pid} = start(opts)
+    send_events(pid, events)
+    read(pid)
+  end
 
-    test "emits an error and halts when no response arrives in time", %{pid: pid} do
-      stream = StreamResponseProcess.build_stream(pid, true, 10)
+  defp send_events(pid, events) do
+    Enum.map(events, fn
+      :done -> StreamResponseProcess.done(pid)
+      {type, data} -> StreamResponseProcess.consume(pid, type, data)
+    end)
+  end
 
-      assert Enum.to_list(stream) == [error: :deadline_exceeded]
-    end
+  defp read(pid, timeout \\ 1_000) do
+    pid |> StreamResponseProcess.build_stream(true, timeout) |> Enum.to_list()
+  end
 
-    test "does not emit an error when the response arrives within the deadline", %{pid: pid} do
-      data = <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>
-      stream = StreamResponseProcess.build_stream(pid, true, :timer.seconds(5))
+  # A task whose first read has reached the process.
+  defp blocked_reader(pid, flag \\ nil) do
+    :erlang.trace(pid, true, [:receive])
 
-      StreamResponseProcess.consume(pid, :data, data)
-      StreamResponseProcess.done(pid)
+    reader =
+      Task.async(fn ->
+        pid |> StreamResponseProcess.build_stream(true, 5_000, flag) |> Enum.to_list()
+      end)
 
-      assert Enum.to_list(stream) == [ok: build(:hello_reply_rpc)]
-    end
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, _request}}
+    :erlang.trace(pid, false, [:receive])
+    reader
+  end
+
+  defp hello do
+    build(:hello_reply_rpc)
+  end
+
+  defp bye do
+    build(:bye_reply_rpc)
   end
 end
