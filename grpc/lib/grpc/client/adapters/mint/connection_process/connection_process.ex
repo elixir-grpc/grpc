@@ -539,17 +539,20 @@ if Code.ensure_loaded?(Mint.HTTP) do
           fail_unsendable_stream(state, conn, request_ref, from)
 
         {:error, conn, error} ->
-          if from != nil do
-            # We need an explicit reply here because the process that called this GenServer
-            # isn't the same one that's expecting the reply.
-            GenServer.reply(from, {:error, error})
-          else
-            state
-            |> State.stream_response_pid(request_ref)
-            |> StreamResponseProcess.consume(:error, error)
-          end
+          state = State.update_conn(state, conn)
 
-          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
+          state =
+            if from != nil do
+              # We need an explicit reply here because the process that called this GenServer
+              # isn't the same one that's expecting the reply.
+              GenServer.reply(from, {:error, error})
+
+              state
+            else
+              fail_unsent_request(state, request_ref, error)
+            end
+
+          {:noreply, state, {:continue, :check_connection_status}}
       end
     end
 
@@ -568,16 +571,29 @@ if Code.ensure_loaded?(Mint.HTTP) do
           fail_unsendable_stream(state, conn, request_ref, from)
 
         {:error, conn, error} ->
-          if not send_eof? do
-            GenServer.reply(from, {:error, error})
-          else
-            state
-            |> State.stream_response_pid(request_ref)
-            |> StreamResponseProcess.consume(:error, error)
-          end
+          state = State.update_conn(state, conn)
 
-          {:noreply, State.update_conn(state, conn), {:continue, :check_connection_status}}
+          state =
+            if not send_eof? do
+              GenServer.reply(from, {:error, error})
+
+              state
+            else
+              fail_unsent_request(state, request_ref, error)
+            end
+
+          {:noreply, state, {:continue, :check_connection_status}}
       end
+    end
+
+    # Nobody waits for this send, so the error ends the reply and the request is
+    # reset here. The connection itself may still be usable.
+    defp fail_unsent_request(state, request_ref, error) do
+      state
+      |> State.stream_response_pid(request_ref)
+      |> StreamResponseProcess.consume(:error, error)
+
+      cancel_refused_stream(state, request_ref)
     end
 
     # After GOAWAY, Mint takes no more request body for any stream, not even `:eof`,

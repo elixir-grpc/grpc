@@ -499,8 +499,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Close connection to simulate an error (like the server closing the connection before we update state)
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      assert {:noreply, _new_state, {:continue, :check_connection_status}} =
+      assert {:noreply, new_state, {:continue, :check_connection_status}} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+
+      assert new_state.requests == %{}
 
       {_response_status, response_state} = :sys.get_state(response_pid)
 

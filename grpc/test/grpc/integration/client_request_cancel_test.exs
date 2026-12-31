@@ -159,7 +159,7 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
             end
           end)
 
-        assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :get_response}}, 1_000
+        assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:get_response, _}}}, 1_000
         send(handler, :send_headers)
 
         assert_receive {:trace, ^pid, :receive,

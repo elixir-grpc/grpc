@@ -502,6 +502,36 @@ defmodule GRPC.Client.Adapters.MintTest do
   defp strip_metadata({:error, error, _metadata}), do: {:error, error}
   defp strip_metadata(result), do: result
 
+  test "a replacement reader of a bidi reply gets the error a killed reader was waiting for" do
+    stream = build(:client_stream, grpc_type: :bidirectional_stream)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+    content_type = [{"content-type", "application/grpc"}]
+    :ok = Mint.StreamResponseProcess.consume(pid, :headers, content_type)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+    {:ok, replies} = Mint.receive_data(%{stream | payload: payload}, [])
+    :erlang.trace(pid, true, [:receive])
+
+    read = fn ->
+      reader = spawn(fn -> Enum.to_list(replies) end)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}
+      reader
+    end
+
+    abandoned = read.()
+    monitor = Process.monitor(abandoned)
+    Process.exit(abandoned, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^abandoned, :killed}
+
+    replacement = Task.async(fn -> Enum.to_list(replies) end)
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}
+
+    error = GRPC.RPCError.exception(:unavailable, "lost")
+    :ok = Mint.StreamResponseProcess.consume(pid, :error, error)
+    :ok = Mint.StreamResponseProcess.done(pid)
+
+    assert [{:error, %GRPC.RPCError{status: 14}}] = Task.await(replacement)
+  end
+
   describe "receive_data/2 - connection errors from the stream response process" do
     @describetag timeout: 5_000
 

@@ -13,12 +13,21 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   # A terminal state ends the reply without waiting for :done. The process stops
   # once a read has taken the end of the stream, so an unread result is kept.
   #
+  # A response goes only to a read that can still take it: the process expires
+  # waiting reads itself and skips those of dead callers. The caller's own timer
+  # runs a little longer and only covers a stalled process.
+  #
+  # One end of stream stops the process while other enumerators may still be
+  # between reads. The `drained` flag they got with their responses tells them
+  # that this exit is the end of the stream.
+  #
   # TODO: Refactor the call/3 occurrences on this module to produce
   # telemetry events in case of failures
 
   @accepted_types [:data, :trailers, :headers, :error]
   @terminal_states [:succeeded, :failed, :refused]
   @producer_timeout 5_000
+  @stall_grace 100
 
   @behaviour :gen_statem
 
@@ -33,6 +42,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     :frames,
     :responses,
     :readers,
+    :drained,
     headers: %{},
     buffer: <<>>
   ]
@@ -58,37 +68,56 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     do: build_stream(pid, produce_trailers?, timeout, nil)
 
   def build_stream(pid, produce_trailers?, timeout, flag) do
-    Stream.unfold({pid, flag}, fn
+    Stream.unfold({pid, flag, nil}, fn
       :halt ->
         nil
 
       source ->
-        source
-        |> get_response(timeout)
-        |> process_response(produce_trailers?, source, timeout)
+        next_response(source, produce_trailers?, timeout)
     end)
   end
 
-  defp get_response(source, {:deadline, at}) do
-    get_response(source, max(at - System.monotonic_time(:millisecond), 0))
+  defp next_response(source, produce_trailers?, timeout) do
+    {response, source} = get_response(source, timeout)
+    process_response(response, produce_trailers?, source, timeout)
   end
 
-  defp get_response({pid, flag}, timeout) do
-    :gen_statem.call(pid, :get_response, timeout)
+  defp get_response(source, {:deadline, at}), do: read(source, at)
+  defp get_response(source, :infinity), do: read(source, :infinity)
+
+  defp get_response(source, timeout),
+    do: read(source, System.monotonic_time(:millisecond) + timeout)
+
+  defp read({pid, flag, drained} = source, expires_at) do
+    case :gen_statem.call(pid, {:get_response, expires_at}, guard_timeout(expires_at)) do
+      {:response, drained, response} -> {response, {pid, flag, drained}}
+      response -> {response, source}
+    end
   catch
     :exit, {:timeout, {:gen_statem, :call, _args}} ->
-      :deadline_exceeded
+      {:deadline_exceeded, source}
 
     :exit, {reason, {:gen_statem, :call, _args}} = exit_reason
     when reason in [:normal, :noproc] ->
       # An explicit cancellation stops the response process even when nobody
       # is currently reading. The stub reports cancellation to the reader.
-      if flag != nil and :atomics.get(flag, 1) == 1 do
-        nil
+      if cancelled?(flag) or drained?(drained) do
+        {nil, source}
       else
         :erlang.raise(:exit, exit_reason, __STACKTRACE__)
       end
   end
+
+  defp guard_timeout(:infinity), do: :infinity
+
+  defp guard_timeout(expires_at),
+    do: max(expires_at - System.monotonic_time(:millisecond), 0) + @stall_grace
+
+  defp cancelled?(nil = _flag), do: false
+  defp cancelled?(flag), do: :atomics.get(flag, 1) == 1
+
+  defp drained?(nil = _drained), do: false
+  defp drained?(drained), do: :atomics.get(drained, 1) == 1
 
   defp process_response(nil = _response, _produce_trailers, _source, _timeout), do: nil
 
@@ -97,9 +126,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   end
 
   defp process_response({:trailers, _trailers}, false = produce_trailers?, source, timeout) do
-    source
-    |> get_response(timeout)
-    |> process_response(produce_trailers?, source, timeout)
+    next_response(source, produce_trailers?, timeout)
   end
 
   defp process_response(response, _produce_trailers, source, _timeout) do
@@ -149,15 +176,28 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       send_headers_or_trailers: send_headers_or_trailers?,
       frames: unary_frames(stream),
       responses: :queue.new(),
-      readers: :queue.new()
+      readers: :queue.new(),
+      drained: :atomics.new(1, [])
     }
 
     {:ok, :awaiting_headers, data}
   end
 
   @impl true
-  def handle_event({:call, from}, :get_response, state, data) do
-    deliver(state, %{data | readers: :queue.in(from, data.readers)}, [])
+  def handle_event({:call, from}, {:get_response, expires_at}, state, data) do
+    reader = {from, expires_at}
+    data = %{data | readers: :queue.in(reader, data.readers)}
+    deliver(state, data, expiry_timer(reader))
+  end
+
+  def handle_event({:timeout, {:read, from}}, _content, state, data) do
+    {expired, readers} =
+      data.readers
+      |> :queue.to_list()
+      |> Enum.split_with(&match?({^from, _}, &1))
+
+    actions = for {from, _} <- expired, do: {:reply, from, :deadline_exceeded}
+    {:next_state, state, %{data | readers: :queue.from_list(readers)}, actions}
   end
 
   # A refused reply asks for the reset again for as long as the body keeps coming.
@@ -253,26 +293,57 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     deliver(:failed, enqueue({:error, error}, data), [{:reply, from, :ok}])
   end
 
+  defp expiry_timer({_from, :infinity}), do: []
+
+  defp expiry_timer({from, expires_at}),
+    do: [{{:timeout, {:read, from}}, expires_at, nil, [abs: true]}]
+
   # Pairs queued responses with waiting reads, oldest first.
   defp deliver(state, data, actions) do
+    {data, actions} = drop_abandoned(data, actions)
+
     with {{:value, reader}, readers} <- :queue.out(data.readers),
          {{:value, response}, responses} <- :queue.out(data.responses) do
       data = %{data | readers: readers, responses: responses}
-      deliver(state, data, actions ++ [{:reply, reader, response}])
+      deliver(state, data, actions ++ answer(reader, {:response, data.drained, response}))
     else
       _ -> finish_delivery(state, data, actions)
     end
   end
 
+  defp drop_abandoned(data, actions) do
+    now = System.monotonic_time(:millisecond)
+
+    {waiting, abandoned} =
+      data.readers
+      |> :queue.to_list()
+      |> Enum.split_with(&waiting?(&1, now))
+
+    actions = actions ++ Enum.flat_map(abandoned, &answer(&1, :deadline_exceeded))
+    {%{data | readers: :queue.from_list(waiting)}, actions}
+  end
+
+  # A reply to a dead caller is dropped, so only its timer matters there.
+  defp waiting?({{pid, _tag}, expires_at}, now) do
+    Process.alive?(pid) and (expires_at == :infinity or now < expires_at)
+  end
+
+  defp answer({from, _expires_at}, reply),
+    do: [{:reply, from, reply}, {{:timeout, {:read, from}}, :cancel}]
+
   defp finish_delivery(state, data, actions) do
     if state in @terminal_states and :queue.is_empty(data.responses) and
          not :queue.is_empty(data.readers) do
-      ends = for reader <- :queue.to_list(data.readers), do: {:reply, reader, nil}
-      {:stop_and_reply, :normal, actions ++ ends, %{data | readers: :queue.new()}}
+      :atomics.put(data.drained, 1, 1)
+      ends = data.readers |> :queue.to_list() |> Enum.flat_map(&answer(&1, nil))
+      {:stop_and_reply, :normal, replies(actions ++ ends), %{data | readers: :queue.new()}}
     else
       {:next_state, state, data, actions}
     end
   end
+
+  # :stop_and_reply takes replies only; a stopping process needs no timers.
+  defp replies(actions), do: Enum.filter(actions, &match?({:reply, _, _}, &1))
 
   defp map_reset_error(
          %{__struct__: Mint.HTTPError, reason: {:server_closed_request, :refused_stream}},

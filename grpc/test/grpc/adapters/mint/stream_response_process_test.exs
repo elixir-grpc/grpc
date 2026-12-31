@@ -236,6 +236,74 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
     end
   end
 
+  describe "an abandoned read" do
+    test "of a killed reader takes neither data nor the error" do
+      {:ok, pid} = start([])
+      pid |> blocked_reader() |> kill()
+      reader = blocked_reader(pid)
+
+      send_events(pid, data: @hello, error: :lost)
+
+      assert Task.await(reader) == [ok: hello(), error: :lost]
+    end
+
+    test "that timed out takes neither data nor the error" do
+      {:ok, pid} = start([])
+      assert read(pid, 10) == [error: :deadline_exceeded]
+      reader = blocked_reader(pid)
+
+      send_events(pid, data: @hello, error: :lost)
+
+      assert Task.await(reader) == [ok: hello(), error: :lost]
+    end
+
+    test "that timed out while the process was stalled takes nothing" do
+      {:ok, pid} = start([])
+      :sys.suspend(pid)
+      assert read(pid, 10) == [error: :deadline_exceeded]
+      :sys.resume(pid)
+
+      send_events(pid, data: @hello, error: :lost)
+
+      assert read(pid) == [ok: hello(), error: :lost]
+    end
+
+    test "keeps the result when nobody is left to read it" do
+      {:ok, pid} = start([])
+      pid |> blocked_reader() |> kill()
+
+      send_events(pid, [:done])
+
+      assert read(pid) == []
+    end
+  end
+
+  describe "two readers" do
+    test_with_params(
+      "both finish, one with the error",
+      fn events, metadata?, expected ->
+        {:ok, pid} = start(metadata?: metadata?)
+        Process.unlink(pid)
+        monitor = Process.monitor(pid)
+        readers = [blocked_reader(pid), blocked_reader(pid)]
+
+        send_events(pid, events)
+
+        assert readers |> Task.await_many() |> Enum.concat() |> Enum.sort() == expected
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      end,
+      do: [
+        {[error: :lost], false, [error: :lost]},
+        {[headers: [{"content-type", "application/grpc"}], trailers: [{"grpc-status", "0"}]],
+         false, []},
+        {[
+           data: <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>,
+           error: :lost
+         ], false, [error: :lost, ok: %Helloworld.HelloReply{message: "Hello Luis"}]}
+      ]
+    )
+  end
+
   describe "a stopped process" do
     test "ends the stream of a cancelled call, and exits any other reader" do
       {:ok, pid} = start([])
@@ -313,15 +381,16 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
 
     test "keeps every waiting read, oldest first" do
       {:ok, pid} = start([])
-      first = :gen_statem.send_request(pid, :get_response)
-      second = :gen_statem.send_request(pid, :get_response)
+      first = :gen_statem.send_request(pid, {:get_response, :infinity})
+      second = :gen_statem.send_request(pid, {:get_response, :infinity})
 
       send_events(pid, data: @hello <> @bye)
 
-      assert :gen_statem.receive_response(first, 1_000) == {:reply, {:ok, hello()}}
-      assert :gen_statem.receive_response(second, 1_000) == {:reply, {:ok, bye()}}
+      assert {:reply, {:response, _, first}} = :gen_statem.receive_response(first, 1_000)
+      assert {:reply, {:response, _, second}} = :gen_statem.receive_response(second, 1_000)
+      assert [first, second] == [ok: hello(), ok: bye()]
 
-      pending = for _ <- 1..2, do: :gen_statem.send_request(pid, :get_response)
+      pending = for _ <- 1..2, do: :gen_statem.send_request(pid, {:get_response, :infinity})
       send_events(pid, [:done])
 
       for request <- pending do
@@ -341,7 +410,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
           pid |> StreamResponseProcess.build_stream(true, 5_000, flag) |> Enum.to_list()
         end)
 
-      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, _request}}
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, {:get_response, _}}}
       Process.exit(pid, :kill)
 
       {_, monitor} = reader
@@ -374,6 +443,13 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
     pid |> StreamResponseProcess.build_stream(true, timeout) |> Enum.to_list()
   end
 
+  defp kill(%Task{pid: pid} = reader) do
+    Process.unlink(pid)
+    monitor = Process.monitor(pid)
+    Task.shutdown(reader, :brutal_kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+  end
+
   # A task whose first read has reached the process.
   defp blocked_reader(pid, flag \\ nil) do
     :erlang.trace(pid, true, [:receive])
@@ -383,7 +459,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
         pid |> StreamResponseProcess.build_stream(true, 5_000, flag) |> Enum.to_list()
       end)
 
-    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, _request}}
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, {:get_response, _}}}
     :erlang.trace(pid, false, [:receive])
     reader
   end
