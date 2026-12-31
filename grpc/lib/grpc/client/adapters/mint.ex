@@ -11,8 +11,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     mix deps.compile grpc
     ```
 
-    Read replies on the node that opened the call. Mint uses node-local deadlines
-    and cancellation flags. A stream is single-pass and a timeout ends the call.
+    A stream is single-pass and a timeout ends the call.
 
     ## Server GOAWAY
 
@@ -346,9 +345,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
         {:error, _} = error ->
           # No enumerable will pull EOF after an error in place of headers.
-          if node(pid) == node() do
-            quietly(fn -> :gen_statem.stop(pid, :normal, @cleanup_timeout) end)
-          end
+          quietly(fn -> :gen_statem.stop(pid, :normal, @cleanup_timeout) end)
 
           stream_result(error, opts)
 
@@ -461,7 +458,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         fn _completed? -> {[], true} end,
         fn completed? ->
           unless completed? do
-            :atomics.put(drained, 1, 1)
+            GRPC.Client.Stream.set_flag(drained)
             give_up_on_request(grpc_stream, pid)
           end
         end

@@ -36,9 +36,25 @@ defmodule GRPC.Client.Stream do
               receive_data: &__MODULE__.receive_data/2
             }
 
+  # Remote references do not keep an atomics resource alive. Once the
+  # local holders have gone away, only the response itself remains.
   @doc false
-  def remote_reader_error do
-    {:error, GRPC.RPCError.exception(:failed_precondition, "Read the stream on its owning node")}
+  def flag_set?(nil), do: false
+  def flag_set?(flag) when node(flag) == node(), do: :atomics.get(flag, 1) == 1
+  def flag_set?(flag), do: on_flag_node(flag, fn -> flag_set?(flag) end, false)
+
+  @doc false
+  def set_flag(flag) when node(flag) == node(), do: :atomics.put(flag, 1, 1)
+  def set_flag(flag), do: on_flag_node(flag, fn -> set_flag(flag) end, :ok)
+
+  defp on_flag_node(flag, fun, expired) do
+    :erpc.call(node(flag), fn ->
+      try do
+        fun.()
+      rescue
+        ArgumentError -> expired
+      end
+    end)
   end
 
   @doc false

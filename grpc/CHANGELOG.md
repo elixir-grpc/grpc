@@ -10,7 +10,6 @@
 ### Behavior Changes
 
   * Mint reports `CANCELLED` when an open RPC is cancelled before or after initial headers, including headers with a provisional status.
-  * Mint readers on another Erlang node receive `FAILED_PRECONDITION`. Enumerate replies on the node that opened the call.
 
   * Both adapters now report `UNIMPLEMENTED` when a successful unary or client-streaming call returns no reply or more than one reply. They still reset the stream as soon as they detect an extra message.
 

@@ -1015,7 +1015,7 @@ defmodule GRPC.Stub do
   After that, callings to `recv/2` will return a CANCEL error.
   """
   def cancel(%{channel: channel} = stream) do
-    if flag = Map.get(stream, :cancel_flag), do: :atomics.put(flag, 1, 1)
+    if flag = Map.get(stream, :cancel_flag), do: GRPC.Client.Stream.set_flag(flag)
     release_stream_lease(stream)
 
     case channel.adapter.cancel(stream) do
@@ -1069,10 +1069,6 @@ defmodule GRPC.Stub do
   A bidirectional stream you give up on is not released. Call `cancel/1` for it.
   """
   def recv(stream, opts \\ [])
-
-  def recv(%{payload: %{stream_response_pid: pid}}, _) when is_pid(pid) and node(pid) != node() do
-    GRPC.Client.Stream.remote_reader_error()
-  end
 
   def recv(%{canceled: true} = stream, _) do
     release_stream_lease(stream)
@@ -1187,6 +1183,12 @@ defmodule GRPC.Stub do
     |> release_lease_handle()
   end
 
+  defp release_lease_handle(%{atomics: atomics} = handle) when node(atomics) != node() do
+    # The pool registry lives on the checkout node. It deduplicates
+    # check-ins by monitor reference, including when the owner has exited.
+    :erpc.call(node(atomics), fn -> release_channel(handle.channel, handle.lease) end)
+  end
+
   defp release_lease_handle(%{channel: channel, lease: lease, atomics: atomics}) do
     if :atomics.exchange(atomics, 1, 1) == 0 do
       release_channel(channel, lease)
@@ -1205,7 +1207,7 @@ defmodule GRPC.Stub do
 
   defp handle_recv_result(result, %{grpc_type: type, cancel_flag: flag} = stream)
        when type in [:unary, :server_stream] and not is_nil(flag) do
-    if :atomics.get(flag, 1) == 1 do
+    if GRPC.Client.Stream.flag_set?(flag) do
       release_stream_lease(stream)
       GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :cancelled)
       {:error, @canceled_error}
@@ -1245,24 +1247,7 @@ defmodule GRPC.Stub do
     end
   end
 
-  # The lease and cancellation atomics must only be touched by their owning node.
-  defp wrap_replies(enum_stream, %{payload: %{stream_response_pid: pid}} = stream, handle)
-       when is_pid(pid) do
-    replies = wrap_cancellation(enum_stream, stream, handle)
-
-    fn acc, reducer ->
-      if node(pid) == node() do
-        Enumerable.reduce(replies, acc, reducer)
-      else
-        Enumerable.reduce([GRPC.Client.Stream.remote_reader_error()], acc, reducer)
-      end
-    end
-  end
-
-  defp wrap_replies(enum_stream, stream, handle),
-    do: wrap_cancellation(enum_stream, stream, handle)
-
-  defp wrap_cancellation(enum_stream, stream, handle) do
+  defp wrap_replies(enum_stream, stream, handle) do
     flag = Map.get(stream, :cancel_flag)
     server_stream? = Map.get(stream, :grpc_type) == :server_stream
 
@@ -1277,7 +1262,7 @@ defmodule GRPC.Stub do
             cancel_reported? ->
               {:halt, true}
 
-            flag != nil and :atomics.get(flag, 1) == 1 ->
+            GRPC.Client.Stream.flag_set?(flag) ->
               {[{:error, @canceled_error}], true}
 
             true ->
@@ -1287,8 +1272,7 @@ defmodule GRPC.Stub do
         # Cancellation can stop the response process before it emits any more
         # items. Report the cancellation even when the underlying stream ends.
         fn reported? ->
-          if not reported? and server_stream? and flag != nil and
-               :atomics.get(flag, 1) == 1 do
+          if not reported? and server_stream? and GRPC.Client.Stream.flag_set?(flag) do
             {[{:error, @canceled_error}], true}
           else
             {[], reported?}
