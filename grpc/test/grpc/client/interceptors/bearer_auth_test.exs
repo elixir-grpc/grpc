@@ -40,6 +40,25 @@ defmodule GRPC.Client.Interceptors.BearerAuthTest do
       end
     end
 
+    test "accepts nil channel and stream headers" do
+      assert sent_headers(stream(nil, nil), "new") == [{"authorization", "Bearer new"}]
+    end
+
+    test "raises for a request-streaming call without a usable token" do
+      next = fn _stream, _request -> flunk("the request must not be sent") end
+
+      for type <- [:client_stream, :bidirectional_stream] do
+        stream = %{stream([], %{}) | grpc_type: type}
+
+        error =
+          assert_raise GRPC.RPCError, fn ->
+            BearerAuth.call(stream, nil, next, fn -> {:error, :expired} end)
+          end
+
+        assert error.status == GRPC.Status.unauthenticated()
+      end
+    end
+
     test "fetches a token for each call" do
       {:ok, tokens} = Agent.start_link(fn -> ["first", "second"] end)
       provider = fn -> {:ok, Agent.get_and_update(tokens, fn [h | t] -> {h, t} end)} end
@@ -64,6 +83,9 @@ defmodule GRPC.Client.Interceptors.BearerAuthTest do
         fn -> {:ok, "secret with space"} end,
         fn -> {:ok, "secret\r\nx-injected: 1"} end,
         fn -> {:ok, "secret\n"} end,
+        fn -> {:ok, "secret,other"} end,
+        fn -> {:ok, "=secret"} end,
+        fn -> {:ok, "sec=ret"} end,
         fn -> {:ok, "sécret"} end,
         fn -> "secret" end,
         fn -> raise "secret reason" end,

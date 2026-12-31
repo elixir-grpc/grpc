@@ -15,8 +15,10 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
   ## Options
 
     * `:token` (required) - a zero-arity function that returns `{:ok, token}` or
-      `{:error, reason}`. `token` is a non-empty string of visible ASCII
-      characters, without the `Bearer` prefix.
+      `{:error, reason}`. `token` is a `b64token` as
+      [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750#section-2.1) defines it,
+      without the `Bearer` prefix: letters, digits and `-._~+/`, then optional
+      `=` padding.
 
   The function runs once for each RPC. A client-streaming or bidirectional RPC
   calls it when the stream opens, not for each message. It runs in the process
@@ -26,27 +28,28 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
   ## Failures
 
   If the function returns anything else, raises, exits or throws, no request is
-  sent and the call returns `{:error, %GRPC.RPCError{}}` with the
-  `UNAUTHENTICATED` status. This includes client-streaming and bidirectional
-  RPCs, which then return no stream. The reason is neither logged nor put in the
-  error, because it can hold secrets.
+  sent and the error is a `GRPC.RPCError` with the `UNAUTHENTICATED` status.
+  Unary and server-streaming calls return `{:error, error}`. Client-streaming
+  and bidirectional calls raise it, because they return a stream. The reason
+  for the failure is neither logged nor put in the error, because it can hold
+  secrets.
 
   ## Existing `authorization` metadata
 
   The token replaces any `authorization` entry, in any letter case, in the
-  channel `:headers` and in the headers of the stream. Do not also pass
-  `authorization` in the `:metadata` option of a call: interceptors cannot see
-  that option, so the request would carry both values.
+  channel `:headers`, in the headers of the stream and in the `:metadata` option
+  of a call.
 
-  Interceptors listed after this one see the token in the stream headers. Keep
-  them from logging it.
+  ## Order
+
+  The last interceptor in the `:interceptors` list runs first. Interceptors
+  listed before this one therefore run after it and see the token in the stream
+  headers. Keep them from logging it.
   """
 
   @behaviour GRPC.Client.Interceptor
 
   alias GRPC.Client.Stream
-
-  @token_format ~S"\A[\x21-\x7E]+\z"
 
   @impl GRPC.Client.Interceptor
   def init(opts) do
@@ -69,18 +72,27 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
         |> next.(request)
 
       :error ->
-        {:error,
-         GRPC.RPCError.exception(
-           status: GRPC.Status.unauthenticated(),
-           message: "could not get a bearer token"
-         )}
+        fail(stream)
     end
+  end
+
+  defp fail(%{grpc_type: type}) when type in [:client_stream, :bidirectional_stream] do
+    raise unauthenticated()
+  end
+
+  defp fail(_stream), do: {:error, unauthenticated()}
+
+  defp unauthenticated do
+    GRPC.RPCError.exception(
+      status: GRPC.Status.unauthenticated(),
+      message: "could not get a bearer token"
+    )
   end
 
   # Only the provider is guarded. Errors from the rest of the call pass through.
   defp fetch_token(provider) do
     with {:ok, token} when is_binary(token) <- provider.(),
-         true <- Regex.match?(Regex.compile!(@token_format), token) do
+         true <- Regex.match?(~r/\A[A-Za-z0-9\-._~+\/]+=*\z/, token) do
       {:ok, token}
     else
       _ -> :error
@@ -97,7 +109,7 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
   end
 
   defp drop_authorization(headers) do
-    Enum.reject(headers, fn {key, _value} ->
+    Enum.reject(headers || [], fn {key, _value} ->
       String.downcase(to_string(key)) == "authorization"
     end)
   end
