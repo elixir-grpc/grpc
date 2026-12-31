@@ -1037,7 +1037,7 @@ defmodule GRPC.Stub do
     sent =
       stream
       |> stream.channel.adapter.send_request(message, request_opts(stream, opts))
-      |> on_sent.()
+      |> then(on_sent)
 
     # Armed after `on_sent`, which may make calls of its own.
     if sent.payload[:track_attempt?] do
