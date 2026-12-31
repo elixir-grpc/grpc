@@ -33,9 +33,9 @@ defmodule GRPC.Server.Adapters.Cowboy do
       refuses new ones. The age has up to ±10% jitter, picked once for each connection, and
       counts from the first RPC on the connection. See the "Connection age" guide.
     * `:max_connection_age_grace` - Milliseconds that open RPCs have to finish after GOAWAY.
-      Then the server closes the connection and ends the RPCs that remain (default: `:infinity`,
-      which keeps Cowboy's `goaway_complete_timeout`, 3000 ms). This also applies when the
-      server stops.
+      With a finite `:max_connection_age`, the default (`:infinity`) lets accepted RPCs
+      finish without a deadline unless you set Cowboy's `:goaway_complete_timeout`.
+      A finite grace overrides that timeout. Ranch limits listener shutdown separately.
     * `:max_connection_idle` - Milliseconds that a connection has no open RPC before the server
       closes it gracefully (default: `:infinity`). The close is the same as for
       `:max_connection_age`. The time counts from the end of the last RPC. It has no jitter.

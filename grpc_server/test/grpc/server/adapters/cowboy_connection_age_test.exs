@@ -9,6 +9,8 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
 
   @max_stream_id 0x7FFFFFFF
   @ceiling 5_000
+  # Longer than Cowboy's default :goaway_complete_timeout of 3 seconds.
+  @past_cowboy_default 3_500
   @preface "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
   defmodule BlockingServer do
@@ -38,12 +40,24 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
       assert ConnectionAge.configure(opts) == opts
     end
 
-    test "maps the grace to Cowboy's goaway_complete_timeout" do
+    test "only age rotation changes the default drain timeout" do
+      for opts <- [%{max_connection_idle: 100}, %{max_connection_age: :infinity}] do
+        assert ConnectionAge.configure(opts) == opts
+      end
+
+      assert %{goaway_complete_timeout: :infinity} =
+               ConnectionAge.configure(%{max_connection_age: 100})
+    end
+
+    test "only finite grace overrides an explicit Cowboy drain timeout" do
+      opts = %{max_connection_age: 1_000, goaway_complete_timeout: 500}
+      assert ConnectionAge.configure(opts) == opts
+
+      infinite = Map.put(opts, :max_connection_age_grace, :infinity)
+      assert ConnectionAge.configure(infinite) == infinite
+
       assert %{goaway_complete_timeout: 250} =
-               ConnectionAge.configure(%{
-                 max_connection_age: 1_000,
-                 max_connection_age_grace: 250
-               })
+               ConnectionAge.configure(Map.put(opts, :max_connection_age_grace, 250))
     end
 
     test "rejects values that are not :infinity or a positive integer" do
@@ -113,30 +127,46 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
   end
 
   describe "with :max_connection_age set" do
-    test "sends GOAWAY, lets an open RPC finish, then closes the connection" do
-      run_aged_server(fn port ->
-        conn = h2_connect(port)
-        conn = send_get_feature(conn, 1)
-        assert_receive {:in_flight, rpc}, @ceiling
+    for {label, grace_opts} <- [
+          {"omitted", []},
+          {":infinity", [max_connection_age_grace: :infinity]}
+        ] do
+      test "with the grace #{label}, an RPC can outlast Cowboy's default GOAWAY timeout" do
+        run_aged_server(unquote(grace_opts), fn port ->
+          conn = h2_connect(port)
+          conn = send_get_feature(conn, 1)
+          assert_receive {:in_flight, rpc}, @ceiling
+          rpc_ref = Process.monitor(rpc)
 
-        # The first GOAWAY allows new streams to arrive. The second names the last real one.
-        {conn, {:goaway, @max_stream_id, :no_error, _}} = next_frame(conn, &goaway?/1)
-        {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?/1)
+          {conn, {:goaway, @max_stream_id, :no_error, _}} = next_frame(conn, &goaway?/1)
+          {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?/1)
+          refute_receive {:DOWN, ^rpc_ref, :process, ^rpc, _reason}, @past_cowboy_default
+          send(rpc, :release)
 
-        # The RPC is still open when GOAWAY arrives, and it finishes before the grace ends.
-        assert Process.alive?(rpc)
-        send(rpc, :release)
+          {conn, data_frame} = next_frame(conn, &match?({:data, 1, _, _, _}, &1))
+          body = elem(data_frame, 3)
+          assert {:ok, %Routeguide.Feature{name: "done"}} = decode_reply(body)
 
-        # cowlib 2.22 adds the flow size as a fifth element of a DATA frame.
-        {conn, data_frame} = next_frame(conn, &match?({:data, 1, _, _, _}, &1))
-        body = elem(data_frame, 3)
-        assert {:ok, %Routeguide.Feature{name: "done"}} = decode_reply(body)
+          {conn, {:headers, 1, :fin, _, _}} =
+            next_frame(conn, &match?({:headers, 1, :fin, _, _}, &1))
 
-        {conn, {:headers, 1, :fin, _, _}} =
-          next_frame(conn, &match?({:headers, 1, :fin, _, _}, &1))
+          assert :closed = next_frame(conn, fn _ -> false end)
+        end)
+      end
+    end
 
-        assert :closed = next_frame(conn, fn _ -> false end)
-      end)
+    @tag timeout: 15_000
+    test "stopping the listener ends an infinite drain even if the RPC never returns" do
+      # run_aged_server stops the listener as soon as the callback returns.
+      {rpc, ref} =
+        run_aged_server(fn port ->
+          conn = h2_connect(port) |> send_get_feature(1)
+          assert_receive {:in_flight, rpc}, @ceiling
+          {_, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?(&1, 1))
+          {rpc, Process.monitor(rpc)}
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^rpc, _}, @ceiling
     end
 
     test "closes the connection when the grace ends, and stops the RPC that is still open" do

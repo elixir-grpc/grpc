@@ -23,12 +23,12 @@ children = [
 ```
 
   * `:max_connection_age` - the age, in milliseconds, at which the server starts to close a connection. The default is `:infinity`: the server never closes a connection because of its age.
-  * `:max_connection_age_grace` - the time, in milliseconds, that open calls have to finish after the server starts to close the connection. The default is `:infinity`. This keeps the Cowboy default, `goaway_complete_timeout`, of 3000 ms. A number sets `goaway_complete_timeout`.
+  * `:max_connection_age_grace` - the time, in milliseconds, that open calls have to finish after the second GOAWAY. With a finite age, omitting the grace or setting it to `:infinity` lets calls finish without a deadline.
   * `:max_connection_idle` - the time, in milliseconds, that a connection has no open call before the server starts to close it. The default is `:infinity`.
 
 Each value is `:infinity` or a positive integer. Other values raise `ArgumentError` when the server starts.
 
-With the defaults, nothing changes.
+A finite grace overrides Cowboy's `:goaway_complete_timeout`. If you omit the grace or set it to `:infinity`, an explicit `:goaway_complete_timeout` still applies. With age rotation disabled, Cowboy keeps its usual 3000 ms timeout unless you set a finite grace or a Cowboy timeout. This includes servers that only set `:max_connection_idle`.
 
 ## What the server does
 
@@ -40,7 +40,7 @@ When the age ends, or the connection has been idle for `:max_connection_idle`, t
   2. Waits `goaway_initial_timeout` (Cowboy default: 1000 ms), so that streams that the client already sent can arrive.
   3. Sends GOAWAY with the id of the last stream it accepted. It refuses all later streams.
   4. Waits for the open calls to finish. When the last call finishes, the server closes the connection.
-  5. After `:max_connection_age_grace`, closes the connection. Calls that are still open end. The server publishes `[:grpc, :server, :rpc, :abort]` for each of them.
+  5. If a finite drain timeout expires first, closes the connection. Calls that are still open end. The server publishes `[:grpc, :server, :rpc, :abort]` for each of them.
 
 The client sees GOAWAY and lets the open calls finish on the old one. Gun and Mint with the pool send new calls on a new connection. See "What the client does".
 
@@ -101,6 +101,6 @@ With this change, the helper in this adapter can send the PINGs and check the ac
 
 ## Notes
 
-  * `:max_connection_age_grace` also limits the time that open calls have when the server stops.
+  * Cowboy uses the same drain timeout when the listener stops. Ranch independently limits connection shutdown to 5 seconds by default, even with infinite grace. A long-lived stream can keep an aging connection open until the stream ends. Set a finite grace if you need to bound that time.
   * The age applies to HTTP/2 connections only.
   * The Mint client adapter lets the open calls finish after GOAWAY. Earlier versions failed them with `UNAVAILABLE`. See "What the client does" for new calls and for calls that stream a request.
