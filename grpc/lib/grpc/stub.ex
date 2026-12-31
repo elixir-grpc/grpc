@@ -134,8 +134,8 @@ defmodule GRPC.Stub do
   ### Retries
 
   Unary calls can be retried as a service config says. Nothing is retried without
-  a policy. The resolver supplies the config, or else `:default_service_config`
-  of `connect/2` does:
+  a policy. A config from the resolver replaces `:default_service_config` of
+  `connect/2`, even when it is an empty object:
 
       GRPC.Stub.connect("localhost:50051",
         default_service_config: %{
@@ -169,7 +169,9 @@ defmodule GRPC.Stub do
 
   Not supported: streaming RPCs, hedging, transparent retries, and the `timeout`
   field of `methodConfig`. A request that could not be sent, for example for lack
-  of a connection, is not retried.
+  of a connection, is not retried. Gun reports a connection lost during a call as
+  `INTERNAL` and Mint as `UNAVAILABLE`, so on Gun a policy retries that case only
+  if it lists `INTERNAL`.
 
   ### Name collisions
 
@@ -1008,11 +1010,12 @@ defmodule GRPC.Stub do
 
     try do
       Retry.run(policy, throttle, canceller, opts, fn
-        0, opts ->
+        0, admit ->
+          {:ok, opts} = admit.()
           send_and_recv(stream, message, opts, &watch_cancel(&1, canceller, callback))
 
-        previous, opts ->
-          send_again(stream, message, opts, canceller, previous)
+        previous, admit ->
+          send_again(stream, message, opts, {canceller, previous, admit})
       end)
     after
       Retry.Attempt.take()
@@ -1039,7 +1042,7 @@ defmodule GRPC.Stub do
 
   # Each retry picks a connection anew. Only the transport of the pick is taken, so
   # that changes interceptors made to the channel stay.
-  defp send_again(stream, message, opts, canceller, previous) do
+  defp send_again(stream, message, opts, {canceller, previous, admit}) do
     origin = stream.payload.__origin_channel__
 
     case acquire_channel(origin, opts) do
@@ -1059,7 +1062,9 @@ defmodule GRPC.Stub do
         GRPC.Client.Telemetry.clear_rpc_failure()
 
         try do
-          send_and_recv(stream, message, opts, &watch_cancel(&1, canceller, nil))
+          with {:ok, opts} <- admit.() do
+            send_and_recv(stream, message, opts, &watch_cancel(&1, canceller, nil))
+          end
         after
           release_stream_lease(stream)
         end

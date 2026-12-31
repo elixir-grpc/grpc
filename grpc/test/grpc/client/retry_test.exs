@@ -2,6 +2,8 @@ defmodule GRPC.Client.RetryTest do
   use ExUnit.Case, async: true
 
   alias GRPC.Client.Retry
+  alias GRPC.Client.Retry.Attempt
+  alias GRPC.Client.Retry.Canceller
   alias GRPC.Client.Retry.Config
   alias GRPC.Client.Retry.Throttle
   alias GRPC.Client.ServiceConfig
@@ -70,9 +72,11 @@ defmodule GRPC.Client.RetryTest do
 
     max = fn settings -> Config.policy(settings.config, "s", "m").max_attempts end
 
-    for none <- [nil, %ServiceConfig{}, {:ok, %ServiceConfig{}}] do
+    for none <- [nil, ServiceConfig.parse(nil)] do
       assert max.(Retry.update_settings(settings, none)) == 2
     end
+
+    assert Retry.update_settings(settings, ServiceConfig.parse("{}")).config.methods == %{}
 
     for shape <- [resolved, {:ok, resolved}] do
       assert max.(Retry.update_settings(settings, shape)) == 4
@@ -105,6 +109,87 @@ defmodule GRPC.Client.RetryTest do
     assert Retry.backoff(policy, 0, 0.8) == 80
     assert Retry.backoff(policy, 0, 1.2) == 120
     assert Retry.backoff(policy, 100_000, 1.0) == 500
+  end
+
+  test "does not replay when the process wakes after the deadline" do
+    test = self()
+
+    task =
+      Task.async(fn ->
+        run(
+          timeout: 250,
+          attempt: fn previous, admit ->
+            send(test, {:attempt, previous})
+            {:ok, _opts} = admit.()
+            unavailable()
+          end
+        )
+      end)
+
+    assert_receive {:attempt, 0}
+    Process.sleep(15)
+    true = :erlang.suspend_process(task.pid)
+    Process.sleep(300)
+    true = :erlang.resume_process(task.pid)
+
+    assert {:error, %GRPC.RPCError{status: 4}} = Task.await(task)
+    refute_received {:attempt, 1}
+  end
+
+  test "does not send when getting a channel outlasts the deadline" do
+    result =
+      run(
+        timeout: 250,
+        attempt: fn
+          0, _admit ->
+            unavailable()
+
+          _, admit ->
+            Process.sleep(300)
+            admitted = admit.()
+            send(self(), {:admitted, admitted})
+            admitted
+        end
+      )
+
+    assert {:error, %GRPC.RPCError{status: 4}} = result
+    assert_received {:admitted, {:error, %GRPC.RPCError{status: 4}}}
+  end
+
+  test "does not send when a cancel arrives while getting a channel" do
+    canceller = Canceller.start()
+
+    result =
+      run(
+        canceller: canceller,
+        attempt: fn
+          0, _admit ->
+            unavailable()
+
+          _, admit ->
+            Canceller.cancel_fun(canceller).()
+            admit.()
+        end
+      )
+
+    Canceller.stop(canceller)
+    assert {:error, %GRPC.RPCError{status: 1}} = result
+  end
+
+  defp run(opts) do
+    {:ok, parsed} =
+      Config.parse(config([entry(%{}, %{"maxAttempts" => 2, "initialBackoff" => "0.1s"})]))
+
+    policy = Config.policy(parsed, "s", "m")
+    timeout = Keyword.get(opts, :timeout, 1_000)
+
+    Retry.run(policy, nil, opts[:canceller], [timeout: timeout], opts[:attempt])
+  end
+
+  defp unavailable do
+    Attempt.arm()
+    Attempt.failed(:remote)
+    {:error, GRPC.RPCError.exception(:unavailable, "down")}
   end
 
   test "concurrent failures deplete the bucket and successes refill it" do

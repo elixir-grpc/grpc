@@ -512,16 +512,21 @@ if Code.ensure_loaded?(:gun) do
       end
     end
 
-    # A block that ends the stream is a trailers-only response. The other kind starts
-    # the response, after which the call cannot be retried.
-    defp record_response(:fin, headers) do
-      Attempt.record(%Attempt{headers?: false, origin: :remote, trailers: headers})
+    # A block with a status that ends the stream is a trailers-only response. Any
+    # other block starts the response, after which the call cannot be retried.
+    defp record_response(fin, headers) do
+      if fin == :fin and List.keymember?(headers, "grpc-status", 0) do
+        Attempt.record(%Attempt{headers?: false, origin: :remote, trailers: headers})
+      else
+        Attempt.response_started()
+      end
     end
 
-    defp record_response(:nofin, _headers), do: Attempt.response_started()
-
-    # Gun reports its own protocol errors on a stream the same way as a reset.
+    # Gun reports its own protocol errors on a stream the same way as a reset, and
+    # a lost connection as an error on each of its streams.
     defp reset_origin({:stream_error, _, :"Stream reset by server."}), do: :remote
+    defp reset_origin(:closed), do: :transport
+    defp reset_origin({:goaway, _, _}), do: :transport
     defp reset_origin(_), do: :unknown
 
     def retry_fun(retries, _opts) do

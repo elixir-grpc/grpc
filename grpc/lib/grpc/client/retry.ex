@@ -66,13 +66,14 @@ defmodule GRPC.Client.Retry do
     end
   end
 
-  # `ServiceConfig.parse/1` wraps the struct only when there is no JSON.
-  defp resolved_config({:ok, config}, default), do: resolved_config(config, default)
+  # `ServiceConfig.parse/1` wraps the struct only when there is no JSON. A bare
+  # struct came from JSON, so even an empty object replaces the default.
   defp resolved_config(nil, default), do: {:ok, default}
 
-  defp resolved_config(%ServiceConfig{raw: raw}, default) when map_size(raw) == 0,
+  defp resolved_config({:ok, %ServiceConfig{raw: raw}}, default) when map_size(raw) == 0,
     do: {:ok, default}
 
+  defp resolved_config({:ok, config}, default), do: resolved_config(config, default)
   defp resolved_config(%ServiceConfig{raw: raw}, _default), do: Config.parse(raw)
   defp resolved_config({:error, reason}, _default), do: {:error, reason}
   defp resolved_config(other, _default), do: {:error, {:unsupported, other}}
@@ -126,8 +127,10 @@ defmodule GRPC.Client.Retry do
   def record_result(_throttle, _result), do: :ok
 
   @doc """
-  Runs `attempt.(previous_attempts, opts)` until its result is final.
+  Runs `attempt.(previous_attempts, admit)` until its result is final.
 
+  `attempt` calls `admit.()` right before it sends, since getting a channel takes
+  time. It returns `{:ok, opts}` to send with, or the error that ends the call.
   `attempt` returns the result of the call, or `:unavailable` when there is no
   channel for one more attempt. `opts[:timeout]` bounds the whole call, waits
   included, and each attempt gets what is left of it.
@@ -147,14 +150,7 @@ defmodule GRPC.Client.Retry do
 
   # `previous` counts the attempts made, `backoffs` the retries since the last pushback.
   defp try_attempt(call, previous, backoffs, last_result) do
-    opts =
-      case {previous, call.deadline} do
-        {0, _} -> call.opts
-        {_, :infinity} -> call.opts
-        {_, deadline} -> Keyword.put(call.opts, :timeout, max(deadline - now(), 0))
-      end
-
-    case call.attempt.(previous, opts) do
+    case call.attempt.(previous, fn -> admit(call, previous) end) do
       :unavailable ->
         last_result
 
@@ -167,6 +163,21 @@ defmodule GRPC.Client.Retry do
         end
     end
   end
+
+  defp admit(call, 0 = _previous), do: {:ok, call.opts}
+
+  # A cancel or the deadline may have come since the wait was scheduled.
+  defp admit(call, _previous) do
+    case {cancelled?(call.canceller), remaining(call.deadline)} do
+      {true, _} -> cancelled()
+      {false, 0} -> deadline_exceeded()
+      {false, :infinity} -> {:ok, call.opts}
+      {false, remaining} -> {:ok, Keyword.put(call.opts, :timeout, remaining)}
+    end
+  end
+
+  defp cancelled?(nil), do: false
+  defp cancelled?(canceller), do: Canceller.cancelled?(canceller)
 
   defp retry(call, previous, backoffs, delay, result) do
     remaining = remaining(call.deadline)
@@ -182,12 +193,15 @@ defmodule GRPC.Client.Retry do
         cancelled()
 
       true ->
-        try_attempt(call, previous, backoffs, result)
+        case admit(call, previous) do
+          {:ok, _opts} -> try_attempt(call, previous, backoffs, result)
+          error -> error
+        end
     end
   end
 
   defp decide(call, result, evidence, attempts, backoffs) do
-    with false <- call.canceller != nil and Canceller.cancelled?(call.canceller),
+    with false <- cancelled?(call.canceller),
          {:ok, status} <- error_status(result),
          %Attempt{headers?: false, origin: origin} when origin != :unknown <- evidence,
          {:ok, pushback} <- pushback(evidence.trailers) do

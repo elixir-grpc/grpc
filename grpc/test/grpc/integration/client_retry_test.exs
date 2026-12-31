@@ -4,7 +4,9 @@ defmodule GRPC.Integration.ClientRetryTest do
   import Bitwise
 
   alias GRPC.Client.Adapters.{Gun, Mint}
+  alias GRPC.Client.ServiceConfig
 
+  @unknown GRPC.Status.unknown()
   @unavailable GRPC.Status.unavailable()
   @internal GRPC.Status.internal()
   @cancelled GRPC.Status.cancelled()
@@ -353,6 +355,62 @@ defmodule GRPC.Integration.ClientRetryTest do
         refute_receive {:raw_attempt, 2}, 200
       end
 
+      test "does not retry a status-less block that ends the stream", %{adapter: adapter} do
+        port = raw_server([:end_without_status, :ok])
+
+        channel =
+          connect(port, adapter,
+            default_service_config: config(%{"retryableStatusCodes" => ["UNKNOWN"]})
+          )
+
+        assert {:error, %GRPC.RPCError{status: @unknown}} = hello(channel)
+        assert_received {:raw_attempt, 1}
+        refute_receive {:raw_attempt, 2}, 200
+      end
+
+      for loss <- [:close, :goaway_close] do
+        test "retries after #{loss} before the headers", %{adapter: adapter} do
+          port = raw_server([unquote(loss), :ok])
+
+          # Gun reports a lost connection as INTERNAL, Mint as UNAVAILABLE.
+          code =
+            case adapter do
+              Gun -> "INTERNAL"
+              Mint -> "UNAVAILABLE"
+            end
+
+          overrides = %{
+            "initialBackoff" => "1s",
+            "maxBackoff" => "1s",
+            "retryableStatusCodes" => [code]
+          }
+
+          channel = connect(port, adapter, default_service_config: config(overrides))
+
+          assert {:ok, %{message: ""}} = hello(channel, timeout: 5_000)
+          assert_received {:raw_attempt, 1}
+          assert_received {:raw_attempt, 2}
+        end
+      end
+
+      test "follows the service config the resolver sends", %{adapter: adapter} do
+        port = raw_server(List.duplicate(:reset, 20))
+
+        channel =
+          connect(port, adapter, default_service_config: config(%{"maxAttempts" => 2}))
+
+        assert attempts_of_one_call(channel) == 2
+
+        resolve(channel, port, ServiceConfig.parse(Jason.encode!(config())))
+        assert attempts_of_one_call(channel) == 3
+
+        resolve(channel, port, ServiceConfig.parse("{}"))
+        assert attempts_of_one_call(channel) == 1
+
+        resolve(channel, port, nil)
+        assert attempts_of_one_call(channel) == 2
+      end
+
       test "stops on a repeated pushback", %{adapter: adapter} do
         port = raw_server([:two_pushbacks, :ok])
         channel = connect(port, adapter, default_service_config: config())
@@ -416,6 +474,30 @@ defmodule GRPC.Integration.ClientRetryTest do
     headers
   end
 
+  # Sends the update a background resolver would send.
+  defp resolve(channel, port, service_config) do
+    [{pid, _}] =
+      Registry.lookup(GRPC.Client.Registry, {GRPC.Client.Connection, channel.ref})
+
+    addresses = [%{address: "localhost", port: port}]
+    result = {:ok, %{addresses: addresses, service_config: service_config}}
+    send(pid, {:resolver_update, result})
+    :sys.get_state(pid)
+  end
+
+  defp attempts_of_one_call(channel) do
+    assert {:error, %GRPC.RPCError{status: @unavailable}} = hello(channel)
+    count_raw_attempts(0)
+  end
+
+  defp count_raw_attempts(count) do
+    receive do
+      {:raw_attempt, _} -> count_raw_attempts(count + 1)
+    after
+      50 -> count
+    end
+  end
+
   defp timeout_ms(value) do
     {number, unit} = Integer.parse(value)
     number * Map.fetch!(%{"m" => 1, "S" => 1_000}, unit)
@@ -423,24 +505,29 @@ defmodule GRPC.Integration.ClientRetryTest do
 
   @preface "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
-  # An HTTP/2 peer that answers the nth request of one connection with the nth step.
+  # An HTTP/2 peer that answers the nth request it gets with the nth step.
   defp raw_server(steps) do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listener)
     test = self()
 
-    server =
-      spawn(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener)
-        {:ok, @preface} = :gen_tcp.recv(socket, byte_size(@preface), 5_000)
-        :ok = :gen_tcp.send(socket, frame(4, 0, 0, <<>>))
-        raw_loop(socket, test, steps, 1)
-      end)
+    server = spawn(fn -> raw_accept(listener, test, steps, 1) end)
 
     on_exit(fn -> Process.exit(server, :kill) end)
     port
   end
 
+  defp raw_accept(listener, test, steps, attempt) do
+    # The listener closes with the test.
+    with {:ok, socket} <- :gen_tcp.accept(listener),
+         {:ok, @preface} <- :gen_tcp.recv(socket, byte_size(@preface), 5_000) do
+      :ok = :gen_tcp.send(socket, frame(4, 0, 0, <<>>))
+      {steps, attempt} = raw_loop(socket, test, steps, attempt)
+      raw_accept(listener, test, steps, attempt)
+    end
+  end
+
+  # Returns what is left when the connection ends.
   defp raw_loop(socket, test, steps, attempt) do
     case :gen_tcp.recv(socket, 9) do
       {:ok, <<size::24, type, flags, _::1, stream::31>>} ->
@@ -454,15 +541,28 @@ defmodule GRPC.Integration.ClientRetryTest do
           type in [0, 1] and (flags &&& 1) == 1 ->
             send(test, {:raw_attempt, attempt})
             [step | steps] = steps
-            :ok = :gen_tcp.send(socket, raw_reply(step, stream))
-            raw_loop(socket, test, steps, attempt + 1)
+
+            case step do
+              :close ->
+                :gen_tcp.close(socket)
+                {steps, attempt + 1}
+
+              :goaway_close ->
+                :ok = :gen_tcp.send(socket, frame(7, 0, 0, <<0::32, 0::32>>))
+                :gen_tcp.close(socket)
+                {steps, attempt + 1}
+
+              _ ->
+                :ok = :gen_tcp.send(socket, raw_reply(step, stream))
+                raw_loop(socket, test, steps, attempt + 1)
+            end
 
           true ->
             raw_loop(socket, test, steps, attempt)
         end
 
       {:error, _} ->
-        :ok
+        {steps, attempt}
     end
   end
 
@@ -470,6 +570,8 @@ defmodule GRPC.Integration.ClientRetryTest do
 
   defp raw_reply(:headers_then_reset, stream),
     do: [frame(1, 4, stream, response_headers()), frame(3, 0, stream, <<7::32>>)]
+
+  defp raw_reply(:end_without_status, stream), do: frame(1, 5, stream, response_headers())
 
   defp raw_reply(:two_pushbacks, stream) do
     block = [
