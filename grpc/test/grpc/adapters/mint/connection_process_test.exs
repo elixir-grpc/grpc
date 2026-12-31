@@ -315,6 +315,23 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     setup :valid_stream_request
     setup :valid_stream_response
 
+    test "ends a reply in progress with CANCELLED, not a missing status", %{
+      request_ref: request_ref,
+      state: state
+    } do
+      response_pid = state.requests[request_ref].stream_response_pid
+      content_type = [{"content-type", "application/grpc"}]
+      :ok = StreamResponseProcess.consume(response_pid, :headers, content_type)
+
+      assert {:reply, :ok, _state} =
+               ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state)
+
+      replies =
+        response_pid |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
+
+      assert [headers: _, error: %GRPC.RPCError{status: 1}] = replies
+    end
+
     test "reply with :ok when canceling the request is successful, also set stream response pid to done and remove request ref from state",
          %{
            request_ref: request_ref,
@@ -324,9 +341,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       response = ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state)
       assert {:reply, :ok, new_state} = response
       assert %{} == new_state.requests
-      response_state = :sys.get_state(response_pid)
+      {response_status, response_state} = :sys.get_state(response_pid)
       assert :queue.is_empty(response_state.responses)
-      assert true == response_state.done
+      assert response_status in [:succeeded, :failed, :refused]
     end
 
     test "replies :ok and pops the ref when the stream response process is dead",
@@ -485,7 +502,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert {:noreply, _new_state, {:continue, :check_connection_status}} =
                ConnectionProcess.handle_continue(:process_request_stream_queue, state)
 
-      response_state = :sys.get_state(response_pid)
+      {_response_status, response_state} = :sys.get_state(response_pid)
 
       assert :queue.to_list(response_state.responses) == [
                error: %Mint.TransportError{reason: :closed, __exception__: true}
@@ -720,7 +737,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, pid}, 500
-      response_state = :sys.get_state(response_pid)
+      {response_status, response_state} = :sys.get_state(response_pid)
 
       assert :queue.to_list(response_state.responses) == [
                error: %GRPC.RPCError{
@@ -729,7 +746,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
                }
              ]
 
-      assert true == response_state.done
+      assert response_status in [:succeeded, :failed, :refused]
       assert pid == self()
 
       assert_receive {:telemetry, [:grpc, :client, :transport, :down], %{streams_terminated: 1},
@@ -758,7 +775,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, pid}, 500
-      response_state = :sys.get_state(response_pid)
+      {response_status, response_state} = :sys.get_state(response_pid)
 
       assert :queue.to_list(response_state.responses) == [
                error: %GRPC.RPCError{
@@ -767,7 +784,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
                }
              ]
 
-      assert true == response_state.done
+      assert response_status in [:succeeded, :failed, :refused]
       assert pid == self()
     end
   end
@@ -1023,8 +1040,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert Mint.HTTP.open?(new_state.conn)
 
       # the caller-facing stream response process got the error and was closed
-      response_state = :sys.get_state(response_pid)
-      assert true == response_state.done
+      {response_status, response_state} = :sys.get_state(response_pid)
+      assert response_status in [:succeeded, :failed, :refused]
 
       assert [{:error, %GRPC.RPCError{status: status}}] =
                :queue.to_list(response_state.responses)
@@ -1088,7 +1105,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "reports the HTTP status to the stream response process",
          %{stream_response_pid: response_pid, state: state} do
       assert {:noreply, _state} = receive_bad_gateway(state)
-      response_state = :sys.get_state(response_pid)
+      {_response_status, response_state} = :sys.get_state(response_pid)
 
       assert [
                {:error, %GRPC.RPCError{status: 14, message: "status got is 502 instead of 200"}}
@@ -1102,7 +1119,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       assert Mint.HTTP.open_request_count(new_state.conn) == 0
       assert new_state.requests == %{}
-      assert :sys.get_state(response_pid).done
+      assert {:failed, _} = :sys.get_state(response_pid)
       assert Mint.HTTP.open?(new_state.conn)
     end
 

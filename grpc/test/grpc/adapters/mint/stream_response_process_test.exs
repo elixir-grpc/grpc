@@ -263,6 +263,92 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
     end
   end
 
+  describe "a finished reply" do
+    test "is not changed by late events" do
+      events = [headers: [@content_type], data: @hello, trailers: @ok]
+      late = [data: @bye, headers: [@content_type], trailers: @not_found, error: :late]
+
+      assert replies(events ++ late ++ [:done, :done], metadata?: false) == [ok: hello()]
+    end
+
+    test "after a transport error needs no done, and reports the error once" do
+      events = [headers: [@content_type], data: @hello, error: :first, error: :second]
+
+      assert replies(events, metadata?: false) == [ok: hello(), error: :first]
+    end
+
+    test "after a status needs no done" do
+      events = [headers: [@content_type], data: @hello, trailers: @ok]
+
+      assert replies(events, metadata?: false) == [ok: hello()]
+    end
+
+    test "after a refusal keeps asking for the reset, and needs no done" do
+      {:ok, pid} = start(accepted_compressors: [])
+
+      assert [:ok, :cancel, :cancel, :ok, :ok] ==
+               send_events(pid,
+                 headers: [@content_type],
+                 data: <<1, 1::32, 0>>,
+                 data: @hello,
+                 trailers: @ok,
+                 error: :late
+               )
+
+      assert [error: %GRPC.RPCError{status: 13}] = read(pid)
+    end
+  end
+
+  describe "a reply in progress" do
+    test "is not restarted by another header block" do
+      events = [
+        headers: [@content_type],
+        data: @hello,
+        headers: [@content_type | @ok]
+      ]
+
+      assert [headers: _, ok: _, error: %GRPC.RPCError{status: 2}] =
+               replies(events ++ [:done], metadata?: true)
+    end
+
+    test "keeps every waiting read, oldest first" do
+      {:ok, pid} = start([])
+      first = :gen_statem.send_request(pid, :get_response)
+      second = :gen_statem.send_request(pid, :get_response)
+
+      send_events(pid, data: @hello <> @bye)
+
+      assert :gen_statem.receive_response(first, 1_000) == {:reply, {:ok, hello()}}
+      assert :gen_statem.receive_response(second, 1_000) == {:reply, {:ok, bye()}}
+
+      pending = for _ <- 1..2, do: :gen_statem.send_request(pid, :get_response)
+      send_events(pid, [:done])
+
+      for request <- pending do
+        assert :gen_statem.receive_response(request, 1_000) == {:reply, nil}
+      end
+    end
+
+    test "does not turn an exit for another reason into the end of a cancelled stream" do
+      {:ok, pid} = start([])
+      Process.unlink(pid)
+      flag = :atomics.new(1, [])
+      :atomics.put(flag, 1, 1)
+      :erlang.trace(pid, true, [:receive])
+
+      reader =
+        spawn_monitor(fn ->
+          pid |> StreamResponseProcess.build_stream(true, 5_000, flag) |> Enum.to_list()
+        end)
+
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _from, _request}}
+      Process.exit(pid, :kill)
+
+      {_, monitor} = reader
+      assert_receive {:DOWN, ^monitor, :process, _, {:killed, _}}
+    end
+  end
+
   defp start(opts) do
     {metadata?, opts} = Keyword.pop(opts, :metadata?, false)
     {deadline, opts} = Keyword.pop(opts, :deadline)
