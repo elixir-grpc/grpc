@@ -479,7 +479,12 @@ defmodule GRPC.Client.Connection do
   end
 
   @doc false
-  def retry_settings(ref), do: :persistent_term.get(retry_key(ref), nil)
+  def retry_settings(ref) do
+    case Registry.lookup(GRPC.Client.Registry, {__MODULE__, ref}) do
+      [{_pid, settings}] -> settings
+      [] -> nil
+    end
+  end
 
   @doc """
   Triggers an immediate DNS re-resolution, subject to rate limiting.
@@ -534,7 +539,6 @@ defmodule GRPC.Client.Connection do
     end
 
     :persistent_term.erase(lb_key(channel.ref))
-    :persistent_term.erase(retry_key(channel.ref))
     :persistent_term.erase(channel_key(channel.ref))
     disconnect_real_channels(state.real_channels, adapter)
 
@@ -934,7 +938,6 @@ defmodule GRPC.Client.Connection do
 
     disconnect_real_channels(state.real_channels, state.adapter)
     :persistent_term.erase(lb_key(ref))
-    :persistent_term.erase(retry_key(ref))
 
     # On a crash the supervisor restarts the process and init/1 re-registers
     # the handle; erasing it here would make get_channel!/1 raise during the
@@ -1045,8 +1048,8 @@ defmodule GRPC.Client.Connection do
     case init_or_update_lb(lb_mod, real_channels, adapter, state_with_order) do
       {:ok, lb_state} ->
         resolver_state = maybe_init_resolver(state)
-        :persistent_term.put(lb_key(state.virtual_channel.ref), {lb_mod, lb_state})
         publish_retry_settings(state)
+        :persistent_term.put(lb_key(state.virtual_channel.ref), {lb_mod, lb_state})
 
         {:ok,
          %__MODULE__{
@@ -1220,22 +1223,31 @@ defmodule GRPC.Client.Connection do
     %{state | retry_settings: GRPC.Client.Retry.update_settings(state.retry_settings, config)}
   end
 
-  # Writing an unchanged persistent term is free; a change costs a global GC.
-  defp publish_retry_settings(state),
-    do: :persistent_term.put(retry_key(state.virtual_channel.ref), state.retry_settings)
+  # The connection owns this registration for its lifetime. Keep the fallback
+  # config in the server and expose only the active settings to RPC callers.
+  defp publish_retry_settings(%{virtual_channel: channel, retry_settings: settings}) do
+    snapshot =
+      unless map_size(settings.config.methods) == 0 and is_nil(settings.throttle) do
+        Map.delete(settings, :default)
+      end
 
-  defp retry_key(ref), do: {__MODULE__, :retry_settings, ref}
+    Registry.update_value(GRPC.Client.Registry, {__MODULE__, channel.ref}, fn _ -> snapshot end)
+  end
 
   defp handle_resolve_result({:ok, %{addresses: []}}, state), do: state
 
   defp handle_resolve_result({:ok, %{addresses: new_addresses} = result}, state) do
     state =
       case result do
-        %{service_config: config} -> update_retry_settings(state, config)
-        _ -> state
+        %{service_config: config} ->
+          updated = update_retry_settings(state, config)
+          if updated.retry_settings != state.retry_settings, do: publish_retry_settings(updated)
+          updated
+
+        _ ->
+          state
       end
 
-    publish_retry_settings(state)
     state = %{state | desired_addresses: new_addresses}
     reconcile_channels(new_addresses, state.adapter, state.connect_opts, state)
   end
