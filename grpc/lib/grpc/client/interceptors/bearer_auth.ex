@@ -1,0 +1,104 @@
+defmodule GRPC.Client.Interceptors.BearerAuth do
+  @moduledoc """
+  Sends a bearer token with each RPC, fetched when the RPC starts.
+
+      {:ok, channel} =
+        GRPC.Stub.connect("api.example.com:443",
+          cred: GRPC.Credential.new(ssl: ssl_opts),
+          interceptors: [
+            {GRPC.Client.Interceptors.BearerAuth, token: &MyApp.Token.fetch/0}
+          ]
+        )
+
+  A bearer token gives access to whoever holds it, so use it only over TLS.
+
+  ## Options
+
+    * `:token` (required) - a zero-arity function that returns `{:ok, token}` or
+      `{:error, reason}`. `token` is a non-empty string of visible ASCII
+      characters, without the `Bearer` prefix.
+
+  The function runs once for each RPC. A client-streaming or bidirectional RPC
+  calls it when the stream opens, not for each message. It runs in the process
+  that makes the call, on every call, so cache the token if fetching it is slow.
+  Getting, caching and refreshing tokens is up to the application.
+
+  ## Failures
+
+  If the function returns anything else, raises, exits or throws, no request is
+  sent and the call returns `{:error, %GRPC.RPCError{}}` with the
+  `UNAUTHENTICATED` status. This includes client-streaming and bidirectional
+  RPCs, which then return no stream. The reason is neither logged nor put in the
+  error, because it can hold secrets.
+
+  ## Existing `authorization` metadata
+
+  The token replaces any `authorization` entry, in any letter case, in the
+  channel `:headers` and in the headers of the stream. Do not also pass
+  `authorization` in the `:metadata` option of a call: interceptors cannot see
+  that option, so the request would carry both values.
+
+  Interceptors listed after this one see the token in the stream headers. Keep
+  them from logging it.
+  """
+
+  @behaviour GRPC.Client.Interceptor
+
+  alias GRPC.Client.Stream
+
+  @token_format ~S"\A[\x21-\x7E]+\z"
+
+  @impl GRPC.Client.Interceptor
+  def init(opts) do
+    case Keyword.get(opts, :token) do
+      provider when is_function(provider, 0) ->
+        provider
+
+      _ ->
+        # The value is left out of the message: it can be a token.
+        raise ArgumentError, "the :token option must be a zero-arity function"
+    end
+  end
+
+  @impl GRPC.Client.Interceptor
+  def call(stream, request, next, provider) do
+    case fetch_token(provider) do
+      {:ok, token} ->
+        stream
+        |> put_authorization("Bearer " <> token)
+        |> next.(request)
+
+      :error ->
+        {:error,
+         GRPC.RPCError.exception(
+           status: GRPC.Status.unauthenticated(),
+           message: "could not get a bearer token"
+         )}
+    end
+  end
+
+  # Only the provider is guarded. Errors from the rest of the call pass through.
+  defp fetch_token(provider) do
+    with {:ok, token} when is_binary(token) <- provider.(),
+         true <- Regex.match?(Regex.compile!(@token_format), token) do
+      {:ok, token}
+    else
+      _ -> :error
+    end
+  catch
+    _kind, _reason -> :error
+  end
+
+  defp put_authorization(%{channel: channel} = stream, value) do
+    channel = %{channel | headers: drop_authorization(channel.headers)}
+    stream = %{stream | channel: channel, headers: Map.new(drop_authorization(stream.headers))}
+
+    Stream.put_headers(stream, %{"authorization" => value})
+  end
+
+  defp drop_authorization(headers) do
+    Enum.reject(headers, fn {key, _value} ->
+      String.downcase(to_string(key)) == "authorization"
+    end)
+  end
+end
