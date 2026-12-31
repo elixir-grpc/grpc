@@ -78,6 +78,8 @@ defmodule GRPC.Integration.ServerConnectionAgeTest do
             # before that can fail, because it has no live connection.
             assert_receive {:transport, :down}, @ceiling
             assert_receive {:transport, :connected}, @ceiling
+            # The transport emits its event before the pool and picker receive the update.
+            assert :ok = GRPC.Client.Connection.await_ready(channel, @ceiling)
 
             assert {:ok, %Routeguide.Feature{name: "quick"}} =
                      Routeguide.RouteGuide.Stub.get_feature(channel, point(2), timeout: @ceiling)

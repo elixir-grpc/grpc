@@ -64,6 +64,19 @@ defmodule GRPC.Integration.PoolTest do
     end)
   end
 
+  test "a stale pool reference cannot serve a call after disconnect" do
+    run_server(HelloServer, fn port ->
+      {:ok, channel} = GRPC.Stub.connect("localhost:#{port}")
+      assert is_reference(channel.pool)
+      assert {:ok, _} = GRPC.Stub.disconnect(channel)
+
+      assert {:error, %GRPC.RPCError{status: status}} =
+               Helloworld.Greeter.Stub.say_hello(channel, %Helloworld.HelloRequest{name: "World"})
+
+      assert status == GRPC.Status.unavailable()
+    end)
+  end
+
   test "pool_size controls the number of open channels" do
     run_server(HelloServer, fn port ->
       {:ok, channel} = GRPC.Stub.connect("localhost:#{port}", pool: %{size: 3})

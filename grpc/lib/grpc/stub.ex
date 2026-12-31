@@ -589,10 +589,10 @@ defmodule GRPC.Stub do
     end
   end
 
-  defp acquire_channel(%Channel{pool: nil} = channel, opts) do
+  # A channel can still carry the pool chosen at connect time after that backend
+  # has gone away. Only check out from a pool selected for this RPC.
+  defp acquire_channel(%Channel{} = channel, opts) do
     case resolve_channel(channel, opts) do
-      # The virtual handle of a named connection carries no pool ref of its
-      # own; the channel it resolves to does, so check out from that pool.
       {:ok, %Channel{pool: pool_ref}} when is_reference(pool_ref) ->
         checkout_pool(channel, pool_ref)
 
@@ -601,18 +601,6 @@ defmodule GRPC.Stub do
 
       {:error, error} ->
         {:error, error}
-    end
-  end
-
-  defp acquire_channel(%Channel{pool: pool_ref} = channel, opts) do
-    # Always go through pick_channel so the LB can rotate between address pools
-    checkout_pool(channel, picked_pool_ref(channel, opts) || pool_ref)
-  end
-
-  defp picked_pool_ref(channel, opts) do
-    case Connection.pick_channel(channel, opts) do
-      {:ok, %Channel{pool: pool_ref}} when is_reference(pool_ref) -> pool_ref
-      _ -> nil
     end
   end
 

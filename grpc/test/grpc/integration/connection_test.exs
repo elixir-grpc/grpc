@@ -24,6 +24,7 @@ defmodule GRPC.Integration.ConnectionTest do
                     %{reconnect: true, target: {_, ^port}}},
                    5_000
 
+    assert :ok = GRPC.Client.Connection.await_ready(channel, 5_000)
     assert {:ok, _} = channel |> Routeguide.RouteGuide.Stub.get_feature(point)
     {:ok, _} = GRPC.Stub.disconnect(channel)
     :ok = GRPC.Server.stop(server)

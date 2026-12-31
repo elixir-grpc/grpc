@@ -135,6 +135,7 @@ if Code.ensure_loaded?(:gun) do
              generation: 0,
              max_concurrent_streams: :unknown,
              status: :connecting,
+             parent: nil,
              waiters: [],
              await_timer: Process.send_after(self(), :await_up_timeout, await_timeout)
            }}
@@ -146,12 +147,18 @@ if Code.ensure_loaded?(:gun) do
     end
 
     @impl GenServer
-    def handle_call(:await_up, _from, %{status: status} = state) when status in [:up, :down] do
-      {:reply, :ok, state}
+    # The caller is the connection manager or its per-address pool. Register it
+    # as part of the handshake, including when a named transport is reused.
+    def handle_call(:await_up, {parent, _}, %{status: :up} = state) do
+      {:reply, :ok, %{state | parent: parent}}
     end
 
-    def handle_call(:await_up, from, %{status: :connecting} = state) do
-      {:noreply, %{state | waiters: [from | state.waiters]}}
+    def handle_call(:await_up, {parent, _} = from, %{status: :connecting} = state) do
+      {:noreply, %{state | parent: parent, waiters: [from | state.waiters]}}
+    end
+
+    def handle_call(:await_up, _from, %{status: :down} = state) do
+      {:reply, {:error, :not_connected}, state}
     end
 
     def handle_call(:disconnect, _from, %{gun_pid: gun_pid} = state) do
@@ -262,6 +269,7 @@ if Code.ensure_loaded?(:gun) do
         state |> metadata() |> Map.put(:reconnect, true)
       )
 
+      notify_transport(state, :up)
       {:noreply, %{state | generation: generation, max_concurrent_streams: :unknown, status: :up}}
     end
 
@@ -302,6 +310,7 @@ if Code.ensure_loaded?(:gun) do
 
       metadata = Map.put(metadata(state), :reason, reason)
       Telemetry.execute(:down, %{streams_terminated: killed_count}, metadata)
+      notify_transport(new_state, :down)
       {:noreply, %{new_state | max_concurrent_streams: :unknown, status: :down}}
     end
 
@@ -414,6 +423,12 @@ if Code.ensure_loaded?(:gun) do
       )
 
       :ok
+    end
+
+    defp notify_transport(%{parent: nil}, _status), do: :ok
+
+    defp notify_transport(%{parent: parent}, status) do
+      send(parent, {:elixir_grpc, :transport, self(), status})
     end
 
     defp open({:local, socket_path}, _port, open_opts), do: :gun.open_unix(socket_path, open_opts)

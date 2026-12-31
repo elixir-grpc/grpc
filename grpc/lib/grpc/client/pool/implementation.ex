@@ -12,15 +12,23 @@ defmodule GRPC.Client.Pool.Implementation do
   end
 
   defp open_connection_pool(%State{config: config} = state, pool_size) do
-    Enum.reduce(1..pool_size, state, fn _, state_acc ->
+    Enum.reduce_while(1..pool_size, state, fn _, state_acc ->
       case open_new_connection(config) do
         %State.Channel{} = wrapped_channel ->
-          state_acc
-          |> put_in([:channels, wrapped_channel.id], wrapped_channel)
-          |> put_in([:leases_by_channel_id, wrapped_channel.id], [])
+          {:cont,
+           state_acc
+           |> put_in([:channels, wrapped_channel.id], wrapped_channel)
+           |> put_in([:leases_by_channel_id, wrapped_channel.id], [])}
 
-        _ ->
-          state_acc
+        {:error, reason} ->
+          failed = %{state_acc | last_error: reason}
+
+          # With nothing usable, more dials to the same address only delay failover.
+          if usable_channel_count(failed) == 0 do
+            {:halt, failed}
+          else
+            {:cont, failed}
+          end
       end
     end)
   end
@@ -58,10 +66,42 @@ defmodule GRPC.Client.Pool.Implementation do
 
         wrapped_channel
 
-      _ ->
-        nil
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  @doc "Takes a connection out of the picks while its transport reconnects."
+  @spec handle_transport(State.t(), pid(), :up | :down) :: State.t()
+  def handle_transport(state, pid, status) do
+    case find_channel_by_adapter_payload_connection_pid(state, pid) do
+      {state, %State.Channel{id: id}} ->
+        put_in(state, [:channels, id, :down], status == :down)
+
+      {state, nil} ->
+        state
+    end
+  end
+
+  @doc """
+  `:up` with a connection that can take calls, `:down` while the only ones left
+  reconnect or drain, and `:failed` with none.
+  """
+  @spec health(State.t()) :: :up | :down | :failed
+  def health(%State{channels: channels, config: config} = state) do
+    cond do
+      usable_channel_count(state) > 0 -> :up
+      map_size(channels) == 0 and config.pool_size > 0 -> :failed
+      map_size(channels) == 0 -> :up
+      true -> :down
+    end
+  end
+
+  @spec usable_channel_count(State.t()) :: non_neg_integer()
+  def usable_channel_count(%State{channels: channels}),
+    do: Enum.count(channels, fn {_id, ch} -> usable?(ch) end)
+
+  defp usable?(%State.Channel{draining: draining, down: down}), do: not draining and not down
 
   # A Mint connection process tells the pool when it starts to drain after GOAWAY.
   # Other adapters do not take the option.
@@ -325,7 +365,7 @@ defmodule GRPC.Client.Pool.Implementation do
        ) do
     {
       Enum.find_value(wrapped_channel, fn {_id, %State.Channel{open_streams: open_streams} = ch} ->
-        if not ch.draining and (is_nil(max_streams) or open_streams < max_streams), do: ch
+        if usable?(ch) and (is_nil(max_streams) or open_streams < max_streams), do: ch
       end),
       state
     }
@@ -341,7 +381,7 @@ defmodule GRPC.Client.Pool.Implementation do
     {
       Enum.find_value(wrapped_channel, fn {_id,
                                            %State.Channel{open_streams: open_streams, id: id} = ch} ->
-        if not ch.draining and (is_nil(max_streams) or open_streams < max_streams) and
+        if usable?(ch) and (is_nil(max_streams) or open_streams < max_streams) and
              id == channel_id,
            do: ch
       end),
@@ -350,8 +390,12 @@ defmodule GRPC.Client.Pool.Implementation do
   end
 
   defp maybe_open_new_connection({nil, %State{channels: channels, config: config} = state}) do
-    if not is_nil(config.max_pool_overflow) and
-         count_live(channels) >= config.pool_size + config.max_pool_overflow do
+    # A new dial is pointless while every connection is already reconnecting.
+    all_down? = count_live(channels) > 0 and usable_channel_count(state) == 0
+
+    if all_down? or
+         (not is_nil(config.max_pool_overflow) and
+            count_live(channels) >= config.pool_size + config.max_pool_overflow) do
       {nil, state}
     else
       case open_new_connection(config) do
@@ -363,8 +407,8 @@ defmodule GRPC.Client.Pool.Implementation do
 
           {wrapped_channel, state}
 
-        _ ->
-          {nil, state}
+        {:error, reason} ->
+          {nil, %{state | last_error: reason}}
       end
     end
   end

@@ -49,11 +49,13 @@ defmodule GRPC.Client.Connection do
   RPCs fail with an `UNAVAILABLE` `GRPC.RPCError` until then.
 
   If an established underlying connection later goes down, its channel is
-  removed from the load-balancing rotation as soon as the connection process
-  exits. When it was the last healthy channel, the process re-enters the
-  establishment loop and retries with the same exponential backoff as at
-  boot; RPCs fail with `UNAVAILABLE` in the meantime instead of being routed
-  to a dead connection.
+  removed from the load-balancing rotation. A Gun connection that reconnects by
+  itself returns to the rotation once it is back. When the connection process
+  exits and no other channel is healthy or reconnecting, the process re-enters
+  the establishment loop and retries with the same exponential backoff as at
+  boot. RPCs fail with `UNAVAILABLE` while no channel is healthy.
+
+  The load balancer gets the healthy channels in resolver order.
 
   `connect/2` keeps its historical fail-fast contract: it blocks until the
   first establishment attempt finishes and returns `{:error, reason}` (tearing
@@ -553,10 +555,16 @@ defmodule GRPC.Client.Connection do
     # would orphan the live ones. Liveness is checked because a reconnected
     # channel may already be dead with its death signal still queued behind
     # this message.
-    if Enum.any?(state.real_channels, fn {_key, entry} -> channel_alive?(entry) end) do
-      {:noreply, adopt_established(state)}
-    else
-      attempt_establish(state)
+    cond do
+      Enum.any?(state.real_channels, fn {_key, entry} -> channel_alive?(entry) end) ->
+        {:noreply, adopt_established(state)}
+
+      # A transport that reconnects by itself must not get a second dial.
+      any_down?(state.real_channels) ->
+        {:noreply, schedule_repair(state)}
+
+      true ->
+        attempt_establish(state)
     end
   end
 
@@ -568,7 +576,8 @@ defmodule GRPC.Client.Connection do
   def handle_info(:repair_channels, state) do
     state = %{state | repair_scheduled?: false}
 
-    if state.established? and any_failed?(state.real_channels) do
+    if (state.established? or any_down?(state.real_channels)) and
+         any_failed?(state.real_channels) do
       state =
         reconcile_channels(state.desired_addresses, state.adapter, state.connect_opts, state)
 
@@ -634,6 +643,32 @@ defmodule GRPC.Client.Connection do
     end
   end
 
+  def handle_info({:elixir_grpc, :transport, pid, status}, state) do
+    case down_channel_key(state.real_channels, pid) do
+      nil -> {:noreply, state}
+      key -> {:noreply, set_channel_status(state, key, status)}
+    end
+  end
+
+  def handle_info({:elixir_grpc, :pool_health, pool_ref, health}, state) do
+    case pool_channel_key(state.real_channels, pool_ref) do
+      nil ->
+        {:noreply, state}
+
+      # A lone address has nowhere to fail over to. It stays in the picks, and the
+      # next checkout dials it again.
+      key when health == :failed and length(state.desired_addresses) == 1 ->
+        {:noreply, set_channel_status(state, key, :up)}
+
+      key when health == :failed ->
+        Pool.stop_for_address(pool_ref)
+        handle_channel_lost(state, key, :no_connection)
+
+      key ->
+        {:noreply, set_channel_status(state, key, health)}
+    end
+  end
+
   def handle_info(msg, state) do
     Logger.warning("#{inspect(__MODULE__)} received unexpected message: #{inspect(msg)}")
 
@@ -686,7 +721,10 @@ defmodule GRPC.Client.Connection do
     # drop the sibling now — once the channel is marked {:failed, _} the
     # second signal would be logged as an unrelated message.
     flush_sibling_death_signal(pid)
+    handle_channel_lost(state, key, reason)
+  end
 
+  defp handle_channel_lost(state, key, reason) do
     Logger.warning(
       "gRPC connection #{key} for #{state.resolver_target} went down: #{inspect(reason)}"
     )
@@ -694,7 +732,8 @@ defmodule GRPC.Client.Connection do
     real_channels = Map.put(state.real_channels, key, {:failed, reason})
     state = rebalance_after_reconcile(real_channels, state)
 
-    if connected_channels(real_channels) == [] do
+    if connected_channels(real_channels, state.desired_addresses) == [] and
+         not any_down?(real_channels) do
       # Last healthy channel gone: flip back to establishing and schedule the
       # boot retry loop instead of dialing here, so this handler stays
       # non-blocking. A stable connection redials immediately; a flapping one
@@ -712,11 +751,47 @@ defmodule GRPC.Client.Connection do
       {:noreply,
        %{state | established?: false, last_error: reason, flaps: flaps, retry_attempt: flaps}}
     else
-      # Other channels keep serving; ask the resolver for an early
-      # re-resolution and start the repair loop so the dead endpoint is
+      # Other channels keep serving or reconnect by themselves; ask the resolver for
+      # an early re-resolution and start the repair loop so the dead endpoint is
       # redialed even without a background resolver.
-      {:noreply, state |> request_reresolve() |> schedule_repair()}
+      {:noreply, state |> note_outage(reason) |> request_reresolve() |> schedule_repair()}
     end
+  end
+
+  # A down transport stays in the state and keeps retrying, out of the rotation.
+  defp set_channel_status(state, key, health) do
+    status = entry_status(health)
+
+    case Map.fetch!(state.real_channels, key) do
+      {^status, _ch} ->
+        state
+
+      {_previous, ch} ->
+        Logger.warning("gRPC connection #{key} for #{state.resolver_target} is #{health}")
+        real_channels = Map.put(state.real_channels, key, {status, ch})
+        state = rebalance_after_reconcile(real_channels, state)
+
+        if status == :down do
+          state |> note_outage(:connection_down) |> request_reresolve() |> schedule_repair()
+        else
+          state
+        end
+    end
+  end
+
+  defp note_outage(state, reason) do
+    if connected_channels(state.real_channels, state.desired_addresses) == [] do
+      %{state | established?: false, last_error: reason}
+    else
+      state
+    end
+  end
+
+  defp pool_channel_key(real_channels, pool_ref) do
+    Enum.find_value(real_channels, fn
+      {key, {status, %{pool: ^pool_ref}}} when status in [:connected, :down] -> key
+      _ -> nil
+    end)
   end
 
   defp flush_sibling_death_signal(pid) do
@@ -734,8 +809,12 @@ defmodule GRPC.Client.Connection do
 
   defp down_channel_key(real_channels, pid) do
     Enum.find_value(real_channels, fn
-      {key, {:connected, %{adapter_payload: %{conn_pid: ^pid}}}} -> key
-      _ -> nil
+      {key, {status, %{adapter_payload: %{conn_pid: ^pid}}}}
+      when status in [:connected, :down] ->
+        key
+
+      _ ->
+        nil
     end)
   end
 
@@ -948,7 +1027,9 @@ defmodule GRPC.Client.Connection do
 
     real_channels = build_real_channels(addresses, state.virtual_channel, norm_opts, adapter)
 
-    case init_or_update_lb(lb_mod, real_channels, adapter, state) do
+    state_with_order = %{state | desired_addresses: addresses}
+
+    case init_or_update_lb(lb_mod, real_channels, adapter, state_with_order) do
       {:ok, lb_state} ->
         resolver_state = maybe_init_resolver(state)
         :persistent_term.put(lb_key(state.virtual_channel.ref), {lb_mod, lb_state})
@@ -976,14 +1057,14 @@ defmodule GRPC.Client.Connection do
          lb_mod,
          real_channels,
          adapter,
-         %__MODULE__{lb_mod: lb_mod, lb_state: lb_state}
+         %__MODULE__{lb_mod: lb_mod, lb_state: lb_state} = state
        )
        when not is_nil(lb_state) do
-    run_lb(real_channels, adapter, &lb_mod.update(lb_state, &1))
+    run_lb(real_channels, state.desired_addresses, adapter, &lb_mod.update(lb_state, &1))
   end
 
   defp init_or_update_lb(lb_mod, real_channels, adapter, state) do
-    case init_lb(lb_mod, real_channels, adapter) do
+    case run_lb(real_channels, state.desired_addresses, adapter, &lb_mod.init(channels: &1)) do
       {:ok, lb_state} ->
         # A policy flip discards the previous LB; drop its ETS-backed state so
         # repeated re-establishments can't leak one table per flip. Terminate
@@ -1007,12 +1088,8 @@ defmodule GRPC.Client.Connection do
     :ok
   end
 
-  defp init_lb(lb_mod, real_channels, adapter) do
-    run_lb(real_channels, adapter, &lb_mod.init(channels: &1))
-  end
-
-  defp run_lb(real_channels, adapter, lb_call) do
-    case connected_channels(real_channels) do
+  defp run_lb(real_channels, addresses, adapter, lb_call) do
+    case connected_channels(real_channels, addresses) do
       [] ->
         disconnect_real_channels(real_channels, adapter)
         {:error, first_failure(real_channels) || :no_addresses}
@@ -1118,7 +1195,7 @@ defmodule GRPC.Client.Connection do
 
   defp disconnect_real_channels(real_channels, adapter) when is_map(real_channels) do
     Enum.each(real_channels, fn
-      {_key, {:connected, ch}} -> do_disconnect(adapter, ch)
+      {_key, {status, ch}} when status in [:connected, :down] -> do_disconnect(adapter, ch)
       _ -> :ok
     end)
   end
@@ -1152,7 +1229,7 @@ defmodule GRPC.Client.Connection do
   defp disconnect_removed_channels(removed, adapter, real_channels) do
     Enum.reduce(MapSet.to_list(removed), real_channels, fn key, channels ->
       case Map.get(channels, key) do
-        {:connected, ch} -> do_disconnect(adapter, ch)
+        {status, ch} when status in [:connected, :down] -> do_disconnect(adapter, ch)
         _ -> :ok
       end
 
@@ -1161,6 +1238,10 @@ defmodule GRPC.Client.Connection do
   end
 
   defp connect_new_channels(new_addresses, added, adapter, opts, state, real_channels) do
+    wait_for_pool? = length(new_addresses) > 1
+    opts = Keyword.put(opts, :wait_for_pool, wait_for_pool?)
+    expanding? = wait_for_pool? and map_size(state.real_channels) == 1
+
     Enum.reduce(new_addresses, real_channels, fn %{address: host, port: port} = address,
                                                  channels ->
       key = build_address_key(host, port)
@@ -1169,33 +1250,35 @@ defmodule GRPC.Client.Connection do
       should_connect =
         MapSet.member?(added, key) or
           match?({:failed, _}, existing) or
-          not channel_alive?(existing)
+          not transport_alive?(existing) or
+          (expanding? and empty_pool?(existing))
 
       if should_connect do
         case existing do
-          {:connected, ch} -> do_disconnect(adapter, ch)
+          {status, ch} when status in [:connected, :down] -> do_disconnect(adapter, ch)
           _ -> :ok
         end
 
-        case connect_real_channel(
-               state.virtual_channel,
-               host,
-               port,
-               opts,
-               adapter,
-               address[:hostname]
-             ) do
-          {:ok, ch} -> Map.put(channels, key, {:connected, ch})
-          {:error, reason} -> Map.put(channels, key, {:failed, reason})
-        end
+        Map.put(channels, key, dial(state.virtual_channel, address, opts, adapter))
       else
         channels
       end
     end)
   end
 
+  # A single address can keep an empty pool and dial on checkout. Once there
+  # are alternatives, check it before the first pick from the expanded list.
+  defp empty_pool?({:connected, %Channel{pool: ref}}) when is_reference(ref) do
+    case Pool.health(ref) do
+      {:error, _} -> true
+      _ -> false
+    end
+  end
+
+  defp empty_pool?(_entry), do: false
+
   defp rebalance_after_reconcile(real_channels, state) do
-    connected = connected_channels(real_channels)
+    connected = connected_channels(real_channels, state.desired_addresses)
 
     new_lb_state =
       if state.lb_mod do
@@ -1237,16 +1320,36 @@ defmodule GRPC.Client.Connection do
     lb_mod.update(lb_state, new_channels)
   end
 
-  defp connected_channels(real_channels) do
-    for {_key, {:connected, ch}} <- real_channels, do: ch
+  # In resolver order, which is what PickFirst's "first" means.
+  defp connected_channels(real_channels, addresses) do
+    addresses
+    |> Enum.map(&build_address_key(&1.address, &1.port))
+    |> Enum.uniq()
+    |> Enum.flat_map(fn key ->
+      case real_channels do
+        %{^key => {:connected, ch}} -> [ch]
+        _ -> []
+      end
+    end)
   end
 
-  defp channel_alive?({:connected, %{adapter_payload: %{conn_pid: pid}}}) when is_pid(pid) do
+  defp any_down?(real_channels) do
+    Enum.any?(real_channels, fn
+      {_key, {:down, _} = entry} -> transport_alive?(entry)
+      _ -> false
+    end)
+  end
+
+  defp channel_alive?({:connected, _} = entry), do: transport_alive?(entry)
+  defp channel_alive?(_), do: false
+
+  defp transport_alive?({status, %{adapter_payload: %{conn_pid: pid}}})
+       when status in [:connected, :down] and is_pid(pid) do
     node(pid) == node() and Process.alive?(pid)
   end
 
-  defp channel_alive?({:connected, _}), do: true
-  defp channel_alive?(_), do: false
+  defp transport_alive?({status, _}), do: status in [:connected, :down]
+  defp transport_alive?(_), do: false
 
   defp via(ref) do
     {:via, Registry, {GRPC.Client.Registry, {__MODULE__, ref}}}
@@ -1377,22 +1480,15 @@ defmodule GRPC.Client.Connection do
   end
 
   defp build_real_channels(addresses, %Channel{} = virtual_channel, norm_opts, adapter) do
-    Map.new(addresses, fn %{port: port, address: host} = address ->
-      case connect_real_channel(
-             virtual_channel,
-             host,
-             port,
-             norm_opts,
-             adapter,
-             address[:hostname]
-           ) do
-        {:ok, ch} ->
-          {build_address_key(host, port), {:connected, ch}}
+    norm_opts = Keyword.put(norm_opts, :wait_for_pool, length(addresses) > 1)
 
-        {:error, reason} ->
-          {build_address_key(host, port), {:failed, reason}}
-      end
+    Map.new(addresses, fn %{port: port, address: host} = address ->
+      {build_address_key(host, port), dial(virtual_channel, address, norm_opts, adapter)}
     end)
+  end
+
+  defp dial(virtual_channel, %{address: host, port: port} = address, opts, adapter) do
+    connect_real_channel(virtual_channel, host, port, opts, adapter, address[:hostname])
   end
 
   defp build_address_key(host, port) do
@@ -1462,24 +1558,32 @@ defmodule GRPC.Client.Connection do
 
   defp bracketed_ipv6(_host), do: nil
 
+  # Returns the entry for `real_channels`.
   defp connect_channel(%Channel{host: host, port: port} = channel, opts, adapter) do
     opts = put_inet6_opt(channel, opts)
 
-    result =
-      if pool_enabled?() do
-        Pool.start_for_address(channel, host, port, opts)
-      else
-        adapter.connect(channel, opts[:adapter_opts])
+    if pool_enabled?() do
+      case Pool.start_for_address(channel, host, port, opts) do
+        {:ok, pooled, status} -> {entry_status(status), pooled}
+        {:error, reason} -> {:failed, reason}
       end
+    else
+      case adapter.connect(channel, opts[:adapter_opts]) do
+        {:ok, %Channel{adapter_payload: %{conn_pid: pid}} = connected} when is_pid(pid) ->
+          Process.monitor(pid)
+          {:connected, connected}
 
-    with {:ok, %Channel{adapter_payload: %{conn_pid: pid}}} when is_pid(pid) <- result do
-      # The transport may be linked to this process (Mint) or owned by the
-      # adapter's supervisor (Gun); a monitor is the only death signal that
-      # covers both.
-      Process.monitor(pid)
-      result
+        {:ok, connected} ->
+          {:connected, connected}
+
+        {:error, reason} ->
+          {:failed, reason}
+      end
     end
   end
+
+  defp entry_status(:up), do: :connected
+  defp entry_status(:down), do: :down
 
   # Mint opens IPv4 sockets unless `inet6: true` is in its transport options
   # (it then tries IPv6 first and falls back to IPv4). Add it for IPv6 literals

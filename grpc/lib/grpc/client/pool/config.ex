@@ -8,7 +8,8 @@ defmodule GRPC.Client.Pool.Config do
     :max_pool_overflow,
     :max_client_streams_per_connection,
     :adapter_opts,
-    :health_check_enabled
+    :health_check_enabled,
+    :watcher
   ]
 
   @type t :: %__MODULE__{
@@ -18,6 +19,7 @@ defmodule GRPC.Client.Pool.Config do
           max_pool_overflow: non_neg_integer() | nil,
           max_client_streams_per_connection: non_neg_integer() | nil,
           adapter_opts: keyword(),
-          health_check_enabled: boolean()
+          health_check_enabled: boolean(),
+          watcher: pid() | nil
         }
 end

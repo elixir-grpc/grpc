@@ -7,8 +7,11 @@ defmodule GRPC.Client.Pool do
   @call_timeout 7_000
 
   @spec start_for_address(Channel.t(), term(), non_neg_integer(), keyword()) ::
-          {:ok, Channel.t()} | {:error, any()}
+          {:ok, Channel.t(), :up | :down} | {:error, any()}
   def start_for_address(%Channel{} = vc, host, port, norm_opts) do
+    # With other addresses to fail over to, one is usable only once a connection
+    # opened. A lone address has no alternative, so the caller does not wait for it.
+    wait? = Keyword.fetch!(norm_opts, :wait_for_pool)
     pool_opts = norm_opts[:pool]
     address_pool_ref = make_ref()
 
@@ -19,7 +22,8 @@ defmodule GRPC.Client.Pool do
       max_pool_overflow: Map.get(pool_opts, :max_overflow, 0),
       max_client_streams_per_connection: Map.get(pool_opts, :max_streams),
       adapter_opts: norm_opts[:adapter_opts] || [],
-      health_check_enabled: Map.get(pool_opts, :health_check_enabled, false)
+      health_check_enabled: Map.get(pool_opts, :health_check_enabled, false),
+      watcher: self()
     }
 
     case DynamicSupervisor.start_child(
@@ -27,11 +31,36 @@ defmodule GRPC.Client.Pool do
            {GRPC.Client.Pool.Supervisor, config}
          ) do
       {:ok, _} ->
-        {:ok, %Channel{vc | host: host, port: port, pool: address_pool_ref}}
+        status =
+          if wait? do
+            health(address_pool_ref)
+          else
+            :up
+          end
+
+        case status do
+          {:error, reason} ->
+            stop_for_address(address_pool_ref)
+            {:error, reason}
+
+          status ->
+            {:ok, %Channel{vc | host: host, port: port, pool: address_pool_ref}, status}
+        end
 
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # Waits for the first dials. Each one is bounded by the adapter's connect timeout.
+  @doc false
+  def health(pool_ref) do
+    case Registry.lookup(GRPC.Client.Pool.Registry, {GRPC.Client.Pool.Server, pool_ref}) do
+      [{pool_pid, _}] -> GenServer.call(pool_pid, :health, :infinity)
+      [] -> {:error, :no_connection}
+    end
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   @spec stop_for_address(reference()) :: :ok
@@ -70,8 +99,12 @@ defmodule GRPC.Client.Pool do
         end
 
       [] ->
-        nil
+        {:error, :no_connection}
     end
+  catch
+    # A failed address can leave the rotation between the pick and checkout.
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal, :shutdown] ->
+      {:error, :no_connection}
   end
 
   @spec checkin(reference(), GRPC.Client.Pool.Server.State.Channel.t(), reference() | nil) :: :ok
