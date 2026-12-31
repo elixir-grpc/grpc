@@ -559,7 +559,8 @@ defmodule GRPC.Server do
   end
 
   @doc """
-  Set custom trailers, which will be sent in the end.
+  Set custom trailers, which will be sent at the end of the call.
+  Later calls replace matching keys and preserve other trailers.
   """
   def set_trailers(%{adapter: adapter} = stream, trailers) do
     adapter.set_resp_trailers(stream.payload, trailers)

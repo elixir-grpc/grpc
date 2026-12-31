@@ -4,6 +4,8 @@
 
 ### Enhancements
 
+  * `GRPC.Server.ORCA` reports backend metrics to load balancers through per-RPC trailers and the out-of-band ORCA service (#437). Both modes are opt-in. Setting trailers on Cowboy now preserves previously set keys unless explicitly replaced.
+
   * The experimental custom server API lets a server with its own listener and wire format run existing services and interceptors. See `GRPC.Server.method/2`, `GRPC.Server.invoke/4`, `GRPC.Server.Context` and `GRPC.Server.Transport` in the "Writing a server" guide (#726). Existing `GRPC.Server.Adapter` modules work as before.
 
   * `config :grpc, server_max_receive_message_length: bytes` lowers the limit on the messages a server receives without lowering it for replies. The server receives messages up to the smaller of this setting and `:max_message_length`. A compressed request message must be within it both on the wire and after decompression. When it is not set, nothing changes.

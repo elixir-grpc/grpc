@@ -663,7 +663,10 @@ defmodule GRPC.Server.Adapters.Cowboy.Handler do
   end
 
   def info({:set_resp_trailers, trailers}, req, state) do
-    {:ok, req, %{state | resp_trailers: trailers}}
+    # Replace only the keys being set. Keep repeated values in a single metadata list.
+    keys = MapSet.new(trailers, &elem(&1, 0))
+    kept = Enum.reject(state.resp_trailers, fn {key, _} -> MapSet.member?(keys, key) end)
+    {:ok, req, %{state | resp_trailers: Enum.concat(kept, trailers)}}
   end
 
   def info({:stream_trailers, trailers}, req, state) do

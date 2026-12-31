@@ -59,7 +59,7 @@ jobs:
                   mint=true gun=true ;;
                 conformance/config/client.mint.*) mint=true ;;
                 conformance/config/client.gun.*) gun=true ;;
-                grpc_server/* | conformance/bin/server | conformance/config/grpc.* | \
+                grpc_server/* | interop/* | conformance/bin/server | conformance/config/grpc.* | \
                   conformance/lib/conformance/main.ex | conformance/lib/conformance/endpoint.ex | \
                   conformance/lib/conformance/service.ex | conformance/lib/conformance/request_info.ex)
                   server=true ;;
@@ -143,6 +143,20 @@ jobs:
           ./run.sh ${{ matrix.config }} 2>&1 | tee logs/${{ matrix.log }}.log
         shell: bash
         working-directory: ./conformance
+      - uses: actions/setup-go@v6
+        if: env.SELECTED == 'true' && matrix.suite == 'server'
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Run grpc-go ORCA interop cases
+        if: env.SELECTED == 'true' && matrix.suite == 'server'
+        timeout-minutes: 10
+        working-directory: ./interop
+        run: |
+          GOBIN="$RUNNER_TEMP" go install google.golang.org/grpc/interop/client@v1.85.0
+          mix deps.get
+          mix compile
+          timeout 90s mix run --no-compile --no-start script/orca.exs "$RUNNER_TEMP/client"
       - name: Upload runner logs
         if: ${{ failure() && env.SELECTED == 'true' }}
         uses: actions/upload-artifact@v4

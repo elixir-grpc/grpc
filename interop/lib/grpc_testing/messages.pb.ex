@@ -45,6 +45,38 @@ defmodule Grpc.Testing.EchoStatus do
   field :message, 2, type: :string
 end
 
+defmodule Grpc.Testing.TestOrcaReport.RequestCostEntry do
+  @moduledoc false
+  use Protobuf, map: true, syntax: :proto3
+  field :key, 1, type: :string
+  field :value, 2, type: :double
+end
+
+defmodule Grpc.Testing.TestOrcaReport.UtilizationEntry do
+  @moduledoc false
+  use Protobuf, map: true, syntax: :proto3
+  field :key, 1, type: :string
+  field :value, 2, type: :double
+end
+
+defmodule Grpc.Testing.TestOrcaReport do
+  @moduledoc false
+  use Protobuf, syntax: :proto3
+  field :cpu_utilization, 1, type: :double, json_name: "cpuUtilization"
+  field :memory_utilization, 2, type: :double, json_name: "memoryUtilization"
+
+  field :request_cost, 3,
+    repeated: true,
+    type: Grpc.Testing.TestOrcaReport.RequestCostEntry,
+    json_name: "requestCost",
+    map: true
+
+  field :utilization, 4,
+    repeated: true,
+    type: Grpc.Testing.TestOrcaReport.UtilizationEntry,
+    map: true
+end
+
 defmodule Grpc.Testing.SimpleRequest do
   @moduledoc false
   use Protobuf, protoc_gen_elixir_version: "0.10.0", syntax: :proto3
@@ -59,6 +91,10 @@ defmodule Grpc.Testing.SimpleRequest do
   field :expect_compressed, 8, type: Grpc.Testing.BoolValue, json_name: "expectCompressed"
   field :fill_server_id, 9, type: :bool, json_name: "fillServerId"
   field :fill_grpclb_route_type, 10, type: :bool, json_name: "fillGrpclbRouteType"
+
+  field :orca_per_query_report, 11,
+    type: Grpc.Testing.TestOrcaReport,
+    json_name: "orcaPerQueryReport"
 end
 
 defmodule Grpc.Testing.SimpleResponse do
@@ -115,6 +151,7 @@ defmodule Grpc.Testing.StreamingOutputCallRequest do
 
   field :payload, 3, type: Grpc.Testing.Payload
   field :response_status, 7, type: Grpc.Testing.EchoStatus, json_name: "responseStatus"
+  field :orca_oob_report, 8, type: Grpc.Testing.TestOrcaReport, json_name: "orcaOobReport"
 end
 
 defmodule Grpc.Testing.StreamingOutputCallResponse do
