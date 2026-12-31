@@ -14,8 +14,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   # once a read has taken the end of the stream, so an unread result is kept.
   #
   # A response goes only to a read that can still take it: the process expires
-  # waiting reads itself and skips those of dead callers. The caller's own timer
-  # runs a little longer and only covers a stalled process.
+  # waiting reads itself and skips those of dead callers. The caller keeps its own
+  # timer on the same deadline, for a process that is stalled.
   #
   # One end of stream stops the process while other enumerators may still be
   # between reads. The `drained` flag they got with their responses tells them
@@ -27,7 +27,6 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   @accepted_types [:data, :trailers, :headers, :error]
   @terminal_states [:succeeded, :failed, :refused]
   @producer_timeout 5_000
-  @stall_grace 100
 
   @behaviour :gen_statem
 
@@ -111,7 +110,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   defp guard_timeout(:infinity), do: :infinity
 
   defp guard_timeout(expires_at),
-    do: max(expires_at - System.monotonic_time(:millisecond), 0) + @stall_grace
+    do: max(expires_at - System.monotonic_time(:millisecond), 0)
 
   defp cancelled?(nil = _flag), do: false
   defp cancelled?(flag), do: :atomics.get(flag, 1) == 1

@@ -257,15 +257,22 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
       assert Task.await(reader) == [ok: hello(), error: :lost]
     end
 
-    test "that timed out while the process was stalled takes nothing" do
+    test "of a stalled process ends at the deadline and takes nothing" do
       {:ok, pid} = start([])
       :sys.suspend(pid)
-      assert read(pid, 10) == [error: :deadline_exceeded]
-      :sys.resume(pid)
 
+      for timeout <- [{:deadline, System.monotonic_time(:millisecond)}, 0, 10] do
+        read = Task.async(fn -> read(pid, timeout) end)
+
+        # Short enough to fail a caller that waits past its deadline.
+        assert Task.yield(read, 80) == {:ok, [error: :deadline_exceeded]}
+      end
+
+      :sys.resume(pid)
+      replacement = blocked_reader(pid)
       send_events(pid, data: @hello, error: :lost)
 
-      assert read(pid) == [ok: hello(), error: :lost]
+      assert Task.await(replacement) == [ok: hello(), error: :lost]
     end
 
     test "keeps the result when nobody is left to read it" do
