@@ -1034,17 +1034,17 @@ defmodule GRPC.Stub do
   end
 
   defp send_and_recv(stream, message, opts, on_sent) do
-    stream
-    |> stream.channel.adapter.send_request(message, request_opts(stream, opts))
-    |> on_sent.()
-    |> then(fn sent ->
-      # Armed after `on_sent`, which may make calls of its own.
-      if sent.payload[:track_attempt?] do
-        Retry.Attempt.arm()
-      end
+    sent =
+      stream
+      |> stream.channel.adapter.send_request(message, request_opts(stream, opts))
+      |> on_sent.()
 
-      recv(sent, opts)
-    end)
+    # Armed after `on_sent`, which may make calls of its own.
+    if sent.payload[:track_attempt?] do
+      Retry.Attempt.arm()
+    end
+
+    recv(sent, opts)
   end
 
   # Each retry picks a connection anew. Only the transport of the pick is taken, so
