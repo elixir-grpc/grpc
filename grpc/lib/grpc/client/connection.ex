@@ -195,7 +195,8 @@ defmodule GRPC.Client.Connection do
             repair_attempt: 0,
             repair_scheduled?: false,
             retry_timer: nil,
-            waiters: []
+            waiters: [],
+            retry_settings: nil
 
   @doc """
   Returns a child spec for running a connection under a supervisor.
@@ -270,6 +271,12 @@ defmodule GRPC.Client.Connection do
     * `:flap_window` – a connection that dies within this many ms of
       establishing counts as a flap, and consecutive flaps back the redial
       off exponentially instead of redialing immediately (default: 10000)
+    * `:default_service_config` – a service config, as a map with string keys or as
+      JSON, used when the resolver supplies none. See "Retries" in `GRPC.Stub`.
+    * `:max_retry_attempts` – upper bound of a retry policy's `maxAttempts`
+      (default: 5). `1` turns retries off.
+    * `:retry_buffer_size` – a request larger than this many bytes is sent but
+      not retried (default: 262144).
     * `:pool` – connection pool options (map):
       * `:size` – number of persistent connections (default: `1`)
       * `:max_overflow` – max extra connections when pool is saturated; `nil` for no limit (default: `0`)
@@ -471,6 +478,9 @@ defmodule GRPC.Client.Connection do
     end
   end
 
+  @doc false
+  def retry_settings(ref), do: :persistent_term.get(retry_key(ref), nil)
+
   @doc """
   Triggers an immediate DNS re-resolution, subject to rate limiting.
 
@@ -524,6 +534,7 @@ defmodule GRPC.Client.Connection do
     end
 
     :persistent_term.erase(lb_key(channel.ref))
+    :persistent_term.erase(retry_key(channel.ref))
     :persistent_term.erase(channel_key(channel.ref))
     disconnect_real_channels(state.real_channels, adapter)
 
@@ -923,6 +934,7 @@ defmodule GRPC.Client.Connection do
 
     disconnect_real_channels(state.real_channels, state.adapter)
     :persistent_term.erase(lb_key(ref))
+    :persistent_term.erase(retry_key(ref))
 
     # On a crash the supervisor restarts the process and init/1 re-registers
     # the handle; erasing it here would make get_channel!/1 raise during the
@@ -1002,10 +1014,11 @@ defmodule GRPC.Client.Connection do
     norm_opts = state.connect_opts
     adapter = state.adapter
 
-    {addresses, lb_mod} =
+    {addresses, lb_mod, state} =
       case state.resolver.resolve(state.resolver_target) do
         {:ok, %{addresses: addresses, service_config: config}} ->
-          {addresses, choose_lb_mod(config, norm_opts[:lb_policy])}
+          {addresses, choose_lb_mod(config, norm_opts[:lb_policy]),
+           update_retry_settings(state, config)}
 
         {:error, _reason} ->
           case state do
@@ -1014,14 +1027,14 @@ defmodule GRPC.Client.Connection do
               # A transient resolve failure during re-establishment must not
               # downgrade the policy: redial the last known address set under
               # the existing LB instead of collapsing to a single endpoint.
-              {addresses, lb_mod}
+              {addresses, lb_mod, state}
 
             _ ->
               # Fall back to treating the target as a single direct endpoint.
               # Any LB policy would only have one address to choose from, so
               # PickFirst is the only meaningful choice.
               {host, port} = EndpointResolver.split_host_port(state.resolver_target)
-              {[%{address: host, port: port}], GRPC.Client.LoadBalancing.PickFirst}
+              {[%{address: host, port: port}], GRPC.Client.LoadBalancing.PickFirst, state}
           end
       end
 
@@ -1033,6 +1046,7 @@ defmodule GRPC.Client.Connection do
       {:ok, lb_state} ->
         resolver_state = maybe_init_resolver(state)
         :persistent_term.put(lb_key(state.virtual_channel.ref), {lb_mod, lb_state})
+        publish_retry_settings(state)
 
         {:ok,
          %__MODULE__{
@@ -1202,9 +1216,26 @@ defmodule GRPC.Client.Connection do
 
   defp disconnect_real_channels(_real_channels, _adapter), do: :ok
 
+  defp update_retry_settings(%__MODULE__{} = state, config) do
+    %{state | retry_settings: GRPC.Client.Retry.update_settings(state.retry_settings, config)}
+  end
+
+  # Writing an unchanged persistent term is free; a change costs a global GC.
+  defp publish_retry_settings(state),
+    do: :persistent_term.put(retry_key(state.virtual_channel.ref), state.retry_settings)
+
+  defp retry_key(ref), do: {__MODULE__, :retry_settings, ref}
+
   defp handle_resolve_result({:ok, %{addresses: []}}, state), do: state
 
-  defp handle_resolve_result({:ok, %{addresses: new_addresses}}, state) do
+  defp handle_resolve_result({:ok, %{addresses: new_addresses} = result}, state) do
+    state =
+      case result do
+        %{service_config: config} -> update_retry_settings(state, config)
+        _ -> state
+      end
+
+    publish_retry_settings(state)
     state = %{state | desired_addresses: new_addresses}
     reconcile_channels(new_addresses, state.adapter, state.connect_opts, state)
   end
@@ -1400,7 +1431,17 @@ defmodule GRPC.Client.Connection do
         resolve_interval: @default_resolve_interval,
         max_resolve_interval: @default_max_resolve_interval,
         min_resolve_interval: @default_min_resolve_interval,
-        pool: %{size: 1, max_overflow: 0, max_streams: nil, health_check_enabled: false}
+        pool: %{size: 1, max_overflow: 0, max_streams: nil, health_check_enabled: false},
+        default_service_config: nil,
+        max_retry_attempts: 5,
+        retry_buffer_size: 256 * 1024
+      )
+
+    retry_settings =
+      GRPC.Client.Retry.new_settings(
+        opts[:default_service_config],
+        opts[:max_retry_attempts],
+        opts[:retry_buffer_size]
       )
 
     resolver = Keyword.get(opts, :resolver, GRPC.Client.Resolver)
@@ -1434,7 +1475,8 @@ defmodule GRPC.Client.Connection do
       resolver: resolver,
       adapter: adapter,
       resolver_target: norm_target,
-      connect_opts: norm_opts
+      connect_opts: norm_opts,
+      retry_settings: retry_settings
     }
   end
 

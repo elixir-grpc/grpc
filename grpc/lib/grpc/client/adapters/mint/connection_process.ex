@@ -402,6 +402,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     # otherwise repeat it, each one an error item that restarts the receive timeout.
     defp process_response({:status, request_ref, status}, state) when status < 200 do
       pid = State.stream_response_pid(state, request_ref)
+      StreamResponseProcess.response_started(pid)
       StreamResponseProcess.consume(pid, :error, status_error(status))
       StreamResponseProcess.done(pid)
       cancel_refused_stream(state, request_ref)
@@ -421,7 +422,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
             consume_or_cancel_stream(new_state, request_ref, :headers, headers)
 
           {:error, error} ->
-            end_stream_response(State.stream_response_pid(state, request_ref), error)
+            pid = State.stream_response_pid(state, request_ref)
+            StreamResponseProcess.response_started(pid)
+            end_stream_response(pid, error)
             cancel_refused_stream(state, request_ref)
         end
       else
