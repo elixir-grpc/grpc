@@ -29,6 +29,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   @producer_timeout 5_000
 
   @behaviour :gen_statem
+  require Logger
 
   alias GRPC.Client.Adapter
   alias GRPC.Client.ErrorMetadata
@@ -62,12 +63,38 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   `{:deadline, at}` bounds the whole stream, where `at` is a
   `System.monotonic_time(:millisecond)` timestamp.
   Pass `:infinity` to wait indefinitely.
+
+  Reads are local to the response process's node. A timeout ends the call.
+  Delivery is at most once. If a caller stops waiting after dispatch, the
+  response is not replayed to another reader.
   """
   def build_stream(pid, produce_trailers?, timeout),
     do: build_stream(pid, produce_trailers?, timeout, nil)
 
   def build_stream(pid, produce_trailers?, timeout, flag) do
-    Stream.unfold({pid, flag, nil}, fn
+    unfold({pid, flag, nil}, produce_trailers?, timeout)
+  end
+
+  # Keep the drain marker from the headers even for a reader that starts
+  # after another reader has finished or halted the stream.
+  def open_stream(pid, produce_trailers?, timeout, flag) do
+    case get_response({pid, flag, nil}, timeout) do
+      {{:headers, headers}, {_, _, drained} = source} ->
+        {:ok, headers, unfold(source, produce_trailers?, timeout), drained}
+
+      {:deadline_exceeded, _} ->
+        {:error, :deadline_exceeded}
+
+      {:remote_reader, _} ->
+        GRPC.Client.Stream.remote_reader_error()
+
+      {other, _} ->
+        other
+    end
+  end
+
+  defp unfold(source, produce_trailers?, timeout) do
+    Stream.unfold(source, fn
       :halt ->
         nil
 
@@ -86,6 +113,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   defp get_response(source, timeout),
     do: read(source, System.monotonic_time(:millisecond) + timeout)
+
+  defp read({pid, _, _} = source, _) when node(pid) != node(), do: {:remote_reader, source}
 
   defp read({pid, flag, drained} = source, expires_at) do
     case :gen_statem.call(pid, {:get_response, expires_at}, guard_timeout(expires_at)) do
@@ -118,6 +147,9 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   defp drained?(nil = _drained), do: false
   defp drained?(drained), do: :atomics.get(drained, 1) == 1
 
+  defp process_response(:remote_reader, _, _, _),
+    do: {GRPC.Client.Stream.remote_reader_error(), :halt}
+
   defp process_response(nil = _response, _produce_trailers, _source, _timeout), do: nil
 
   defp process_response(:deadline_exceeded, _produce_trailers, _source, _timeout) do
@@ -142,8 +174,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   def done(pid), do: produce(pid, :done)
 
   @doc """
-  Inform that the request was cancelled. A reply in progress ends with a
-  `CANCELLED` error. Without any reply it ends like `done/1`.
+  Cancel an open request, including one still waiting for its first headers.
   """
   def cancel(pid), do: produce(pid, :cancel)
 
@@ -183,6 +214,17 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   end
 
   @impl true
+  def handle_event(:info, _message, _state, _data) do
+    Logger.warning("Ignoring unexpected message in Mint response process")
+    :keep_state_and_data
+  end
+
+  # Node-local monotonic deadlines and atomics cannot be shared with remote readers.
+  def handle_event({:call, {pid, _} = from}, {:get_response, _}, _state, _data)
+      when node(pid) != node() do
+    {:keep_state_and_data, [{:reply, from, :remote_reader}]}
+  end
+
   def handle_event({:call, from}, {:get_response, expires_at}, state, data) do
     reader = {from, expires_at}
     data = %{data | readers: :queue.in(reader, data.readers)}
@@ -272,8 +314,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     deliver(:failed, data, [{:reply, from, :ok}])
   end
 
-  def handle_event({:call, from}, {:consume_response, event}, :awaiting_headers, data)
-      when event in [:done, :cancel] do
+  def handle_event({:call, from}, {:consume_response, :done}, :awaiting_headers, data) do
     deliver(:succeeded, data, [{:reply, from, :ok}])
   end
 

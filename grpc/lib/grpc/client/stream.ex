@@ -37,6 +37,11 @@ defmodule GRPC.Client.Stream do
             }
 
   @doc false
+  def remote_reader_error do
+    {:error, GRPC.RPCError.exception(:failed_precondition, "Read the stream on its owning node")}
+  end
+
+  @doc false
   def put_payload(%{payload: payload} = stream, key, val) do
     payload = if payload, do: payload, else: %{}
     %{stream | payload: Map.put(payload, key, val)}

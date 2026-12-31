@@ -1070,6 +1070,10 @@ defmodule GRPC.Stub do
   """
   def recv(stream, opts \\ [])
 
+  def recv(%{payload: %{stream_response_pid: pid}}, _) when is_pid(pid) and node(pid) != node() do
+    GRPC.Client.Stream.remote_reader_error()
+  end
+
   def recv(%{canceled: true} = stream, _) do
     release_stream_lease(stream)
     {:error, @canceled_error}
@@ -1241,7 +1245,24 @@ defmodule GRPC.Stub do
     end
   end
 
-  defp wrap_replies(enum_stream, stream, handle) do
+  # The lease and cancellation atomics must only be touched by their owning node.
+  defp wrap_replies(enum_stream, %{payload: %{stream_response_pid: pid}} = stream, handle)
+       when is_pid(pid) do
+    replies = wrap_cancellation(enum_stream, stream, handle)
+
+    fn acc, reducer ->
+      if node(pid) == node() do
+        Enumerable.reduce(replies, acc, reducer)
+      else
+        Enumerable.reduce([GRPC.Client.Stream.remote_reader_error()], acc, reducer)
+      end
+    end
+  end
+
+  defp wrap_replies(enum_stream, stream, handle),
+    do: wrap_cancellation(enum_stream, stream, handle)
+
+  defp wrap_cancellation(enum_stream, stream, handle) do
     flag = Map.get(stream, :cancel_flag)
     server_stream? = Map.get(stream, :grpc_type) == :server_stream
 

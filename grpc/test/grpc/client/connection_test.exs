@@ -396,6 +396,35 @@ defmodule GRPC.Client.ConnectionTest do
   end
 
   describe "connect/2 - distributed named channels" do
+    test "a remote Mint reader is rejected without consuming a local reply" do
+      {peer, _} = start_peer()
+      on_exit(fn -> stop_peer(peer) end)
+      alias GRPC.Client.Adapters.Mint.StreamResponseProcess
+      stream = build(:client_stream, grpc_type: :bidirectional_stream)
+      {:ok, pid} = StreamResponseProcess.start_link(stream, true, nil)
+      payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+
+      stream = %{
+        stream
+        | payload: payload,
+          channel: build(:channel, adapter: GRPC.Client.Adapters.Mint),
+          cancel_flag: :atomics.new(1, [])
+      }
+
+      :ok = StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
+
+      direct = StreamResponseProcess.build_stream(pid, true, 1_000)
+      assert [error: %GRPC.RPCError{status: 9}] = @peer.call(peer, Enum, :to_list, [direct])
+      assert {:error, %GRPC.RPCError{status: 9}} = @peer.call(peer, GRPC.Stub, :recv, [stream])
+      assert {:ok, replies} = GRPC.Stub.recv(stream)
+      assert [error: %GRPC.RPCError{status: 9}] = @peer.call(peer, Enum, :to_list, [replies])
+
+      :ok =
+        StreamResponseProcess.consume(pid, :error, GRPC.RPCError.exception(:unavailable, "lost"))
+
+      assert [error: %GRPC.RPCError{status: 14}] = Enum.to_list(replies)
+    end
+
     test "named Gun channels own independent local transports across connected nodes" do
       {:ok, _, port} = GRPC.Server.start(FeatureServer, 0)
 

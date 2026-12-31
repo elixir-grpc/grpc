@@ -332,18 +332,18 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert [headers: _, error: %GRPC.RPCError{status: 1}] = replies
     end
 
-    test "reply with :ok when canceling the request is successful, also set stream response pid to done and remove request ref from state",
-         %{
-           request_ref: request_ref,
-           stream_response_pid: response_pid,
-           state: state
-         } do
-      response = ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state)
-      assert {:reply, :ok, new_state} = response
-      assert %{} == new_state.requests
-      {response_status, response_state} = :sys.get_state(response_pid)
-      assert :queue.is_empty(response_state.responses)
-      assert response_status in [:succeeded, :failed, :refused]
+    test "cancel before headers removes the request and reports CANCELLED", %{
+      request_ref: ref,
+      stream_response_pid: pid,
+      state: state
+    } do
+      assert {:reply, :ok, state} =
+               ConnectionProcess.handle_call({:cancel_request, ref}, nil, state)
+
+      assert state.requests == %{}
+
+      assert [error: %GRPC.RPCError{status: 1}] =
+               pid |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
     end
 
     test "replies :ok and pops the ref when the stream response process is dead",
@@ -372,6 +372,42 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       assert {:reply, _reply, new_state} = response
       assert %{} == new_state.requests
+    end
+  end
+
+  defmodule FailedTransport do
+    def send(_socket, _bytes), do: {:error, %Mint.TransportError{reason: :eio}}
+    def close(socket), do: :gen_tcp.close(socket)
+  end
+
+  describe "failed send followed by a failed reset" do
+    setup :quiet_connection
+    setup :valid_stream_request
+
+    for size <- [1, 100_000] do
+      test "retires the connection after a #{size} byte send", %{
+        state: state,
+        request_ref: ref,
+        stream_response_pid: pid
+      } do
+        state = %{state | conn: %{state.conn | transport: FailedTransport}}
+        body = :binary.copy(<<1>>, unquote(size))
+
+        {:noreply, state, _} =
+          ConnectionProcess.handle_call({:stream_body, ref, body}, nil, state)
+
+        assert {:noreply, state, {:continue, :check_connection_status}} =
+                 ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+
+        refute Mint.HTTP.open?(state.conn)
+        assert state.requests == %{}
+
+        assert {:stop, :normal, _} =
+                 ConnectionProcess.handle_continue(:check_connection_status, state)
+
+        assert [error: %Mint.TransportError{reason: :eio}] =
+                 pid |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
+      end
     end
   end
 
@@ -753,6 +789,40 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       assert_receive {:telemetry, [:grpc, :client, :transport, :down], %{streams_terminated: 1},
                       _}
+    end
+
+    test "connection loss releases all senders sharing a request", %{
+      state: state,
+      request_ref: ref,
+      stream_response_pid: pid
+    } do
+      {:ok, other} = StreamResponseProcess.start_link(build(:client_stream), true, nil)
+      other_ref = make_ref()
+
+      state =
+        ConnectionProcess.State.put_empty_ref_state(
+          state,
+          other_ref,
+          other,
+          Process.monitor(other),
+          GRPC.Codec.Proto
+        )
+
+      queue = :queue.from_list([{ref, "first", {self(), :one}}, {ref, "second", {self(), :two}}])
+      state = %{state | request_stream_queue: queue}
+
+      assert {:stop, :normal, closed} =
+               ConnectionProcess.handle_info({:tcp_closed, state.conn.socket}, state)
+
+      assert closed.requests == %{}
+      assert :queue.is_empty(closed.request_stream_queue)
+      assert_receive {:one, {:error, %GRPC.RPCError{status: 14}}}
+      assert_receive {:two, {:error, %GRPC.RPCError{status: 14}}}
+
+      for response <- [pid, other] do
+        assert [error: %GRPC.RPCError{status: 14}] =
+                 response |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
+      end
     end
 
     test "send a message to parent process to inform the connection is down and reply pending process",

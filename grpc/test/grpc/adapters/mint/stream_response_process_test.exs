@@ -11,6 +11,41 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
   @ok [{"grpc-status", "0"}]
   @not_found [{"grpc-status", "5"}, {"grpc-message", "gone"}]
 
+  test "a stray message does not interrupt the next reply" do
+    {:ok, pid} = start([])
+
+    assert ExUnit.CaptureLog.capture_log(fn ->
+             send(pid, :unexpected)
+             send_events(pid, data: @hello, error: :lost)
+             assert read(pid) == [ok: hello(), error: :lost]
+           end) =~ "Ignoring unexpected message"
+  end
+
+  test "cancel overrides a provisional OK before completion" do
+    {:ok, pid} = start(metadata?: true)
+    send_events(pid, headers: [@content_type | @ok])
+    :ok = StreamResponseProcess.cancel(pid)
+    :ok = StreamResponseProcess.done(pid)
+    assert [error: %GRPC.RPCError{status: 1}] = read(pid)
+  end
+
+  test "a response dispatched before the reader exits is not replayed" do
+    {:ok, pid} = start([])
+    send_events(pid, data: @hello, data: @bye, error: :lost)
+
+    reader =
+      Task.async(fn ->
+        # Request an item, then exit without receiving the reply. The state
+        # query from the same process is a barrier after dispatch.
+        :gen_statem.send_request(pid, {:get_response, :infinity})
+        :sys.get_state(pid)
+        :ok
+      end)
+
+    assert :ok = Task.await(reader)
+    assert read(pid) == [ok: bye(), error: :lost]
+  end
+
   describe "messages" do
     test "are delivered in order however the frames arrive" do
       for chunks <- [
