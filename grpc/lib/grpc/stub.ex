@@ -923,7 +923,7 @@ defmodule GRPC.Stub do
         {callback, opts} = Keyword.pop(opts, :on_request)
 
         s
-        |> channel.adapter.send_request(message, opts)
+        |> channel.adapter.send_request(message, request_opts(s, opts))
         |> notify_request(callback)
         |> recv(opts)
       end
@@ -948,11 +948,21 @@ defmodule GRPC.Stub do
         else: Keyword.put(opts, :return_headers, true)
 
     last = fn s, _ ->
-      channel.adapter.send_headers(s, opts)
+      channel.adapter.send_headers(s, request_opts(s, opts))
     end
 
     run_interceptors(channel, last).(stream, req)
   end
+
+  # Per-call metadata is added separately from the headers seen by interceptors.
+  defp request_opts(%{payload: %{replace_authorization: true}}, opts) do
+    case opts[:metadata] do
+      nil -> opts
+      metadata -> Keyword.put(opts, :metadata, GRPC.Client.Stream.drop_authorization(metadata))
+    end
+  end
+
+  defp request_opts(_stream, opts), do: opts
 
   defp notify_request(stream, nil), do: stream
 

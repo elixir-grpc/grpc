@@ -100,6 +100,69 @@ def handle_recv(_stream, other, _opts), do: other
 
 ---
 
+## Bearer authentication
+
+For short-lived tokens, reuse the channel and give
+`GRPC.Client.Interceptors.BearerAuth` a zero-argument function. Use TLS so
+only the intended server receives the token.
+
+```elixir
+ssl_opts = [verify: :verify_peer, cacertfile: "/etc/my_app/server_ca.pem"]
+
+{:ok, channel} =
+  GRPC.Stub.connect("https://api.example.com:443",
+    cred: GRPC.Credential.new(ssl: ssl_opts),
+    interceptors: [
+      {GRPC.Client.Interceptors.BearerAuth, token: &MyApp.Token.fetch/0}
+    ]
+  )
+```
+
+`MyApp.Token.fetch/0` returns `{:ok, token}` with the raw token or
+`{:error, reason}`. Your application handles caching and refresh. The
+interceptor calls the function once per RPC, replacing any existing
+`authorization` header with `Bearer <token>`. A stream keeps the credentials
+it opened with, even if the token changes while messages are in flight.
+
+If the lookup fails or the token is malformed, the client sends no request.
+Unary and server-streaming calls return `{:error, %GRPC.RPCError{status: 16}}`.
+Opening a client-streaming or bidirectional call raises the same
+`UNAUTHENTICATED` error.
+
+### Checking the token on the server
+
+Register a server interceptor before the services it protects. In this
+example, `MyApp.Token.valid?/1` verifies the token for this service, including
+its expiry, and returns `false` for malformed or invalid tokens.
+
+```elixir
+defmodule MyApp.RequireBearer do
+  @behaviour GRPC.Server.Interceptor
+
+  def init(opts), do: opts
+
+  def call(request, stream, next, _opts) do
+    with "Bearer " <> token when token != "" <- GRPC.Stream.get_headers(stream)["authorization"],
+         true <- MyApp.Token.valid?(token) do
+      next.(request, stream)
+    else
+      _ -> raise GRPC.RPCError, status: :unauthenticated
+    end
+  end
+end
+
+defmodule MyApp.Endpoint do
+  use GRPC.Endpoint
+
+  intercept(MyApp.RequireBearer)
+  run(MyApp.Greeter)
+end
+```
+
+Keep authorization headers and provider errors out of logs.
+
+---
+
 ## Compression and Metadata
 
 You can specify message compression and attach default headers to all requests.

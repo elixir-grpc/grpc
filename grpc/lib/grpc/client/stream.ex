@@ -73,6 +73,13 @@ defmodule GRPC.Client.Stream do
   end
 
   @doc false
+  def drop_authorization(nil), do: []
+  def drop_authorization(headers) when is_map(headers), do: Map.reject(headers, &authorization?/1)
+  def drop_authorization(headers), do: Enum.reject(headers, &authorization?/1)
+
+  defp authorization?({key, _value}), do: String.downcase(to_string(key)) == "authorization"
+
+  @doc false
   def send_request(
         %{codec: codec, channel: %{adapter: adapter}, compressor: compressor} = stream,
         request,

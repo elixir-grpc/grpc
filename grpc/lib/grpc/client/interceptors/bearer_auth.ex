@@ -27,8 +27,8 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
 
   ## Failures
 
-  If the function returns anything else, raises, exits or throws, no request is
-  sent and the error is a `GRPC.RPCError` with the `UNAUTHENTICATED` status.
+  If the provider returns an error or an invalid token, raises, exits or throws,
+  the interceptor stops the request with an `UNAUTHENTICATED` `GRPC.RPCError`.
   Unary and server-streaming calls return `{:error, error}`. Client-streaming
   and bidirectional calls raise it, because they return a stream. The reason
   for the failure is neither logged nor put in the error, because it can hold
@@ -70,24 +70,29 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
         stream
         |> put_authorization("Bearer " <> token)
         |> next.(request)
+        |> clear_credentials()
 
       :error ->
         fail(stream)
     end
   end
 
+  # Open request streams are also included in RPC stop telemetry.
+  defp clear_credentials(%Stream{} = stream) do
+    %{
+      stream
+      | headers: Map.delete(stream.headers, "authorization"),
+        payload: Map.delete(stream.payload, :replace_authorization)
+    }
+  end
+
+  defp clear_credentials(result), do: result
+
   defp fail(%{grpc_type: type}) when type in [:client_stream, :bidirectional_stream] do
-    raise unauthenticated()
+    raise GRPC.RPCError, status: :unauthenticated
   end
 
-  defp fail(_stream), do: {:error, unauthenticated()}
-
-  defp unauthenticated do
-    GRPC.RPCError.exception(
-      status: GRPC.Status.unauthenticated(),
-      message: "could not get a bearer token"
-    )
-  end
+  defp fail(_stream), do: {:error, GRPC.RPCError.new(:unauthenticated)}
 
   # Only the provider is guarded. Errors from the rest of the call pass through.
   defp fetch_token(provider) do
@@ -102,15 +107,11 @@ defmodule GRPC.Client.Interceptors.BearerAuth do
   end
 
   defp put_authorization(%{channel: channel} = stream, value) do
-    channel = %{channel | headers: drop_authorization(channel.headers)}
-    stream = %{stream | channel: channel, headers: Map.new(drop_authorization(stream.headers))}
+    channel = %{channel | headers: Stream.drop_authorization(channel.headers)}
+    headers = Stream.drop_authorization(stream.headers || %{})
 
-    Stream.put_headers(stream, %{"authorization" => value})
-  end
-
-  defp drop_authorization(headers) do
-    Enum.reject(headers || [], fn {key, _value} ->
-      String.downcase(to_string(key)) == "authorization"
-    end)
+    %{stream | channel: channel, headers: headers}
+    |> Stream.put_headers(%{"authorization" => value})
+    |> Stream.put_payload(:replace_authorization, true)
   end
 end

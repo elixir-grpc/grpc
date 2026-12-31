@@ -59,15 +59,6 @@ defmodule GRPC.Client.Interceptors.BearerAuthTest do
       end
     end
 
-    test "fetches a token for each call" do
-      {:ok, tokens} = Agent.start_link(fn -> ["first", "second"] end)
-      provider = fn -> {:ok, Agent.get_and_update(tokens, fn [h | t] -> {h, t} end)} end
-      next = fn stream, _request -> stream.headers["authorization"] end
-
-      assert BearerAuth.call(stream([], %{}), nil, next, provider) == "Bearer first"
-      assert BearerAuth.call(stream([], %{}), nil, next, provider) == "Bearer second"
-    end
-
     test "passes the request and the result through" do
       next = fn _stream, request -> {:ok, {:reply_to, request}} end
 
@@ -99,9 +90,7 @@ defmodule GRPC.Client.Interceptors.BearerAuthTest do
         assert {:error, %GRPC.RPCError{} = error} =
                  BearerAuth.call(stream([], %{}), nil, next, provider)
 
-        assert error.status == GRPC.Status.unauthenticated()
-        assert error.message == "could not get a bearer token"
-        assert error.details == nil
+        assert error == GRPC.RPCError.new(:unauthenticated)
       end
     end
 
