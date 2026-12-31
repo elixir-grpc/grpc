@@ -19,7 +19,7 @@ defmodule GRPC.Client.Retry.Config do
          |> Enum.with_index(1)
          |> Map.new()
 
-  @doc "Parses a service config map, with string keys as in its JSON form."
+  @doc "Parses a service config map. The map has string keys, as in the JSON data."
   def parse(map) when is_map(map) do
     with {:ok, methods} <- parse_methods(Map.get(map, "methodConfig", [])),
          {:ok, throttling} <- parse_throttling(map["retryThrottling"]) do
@@ -29,7 +29,10 @@ defmodule GRPC.Client.Retry.Config do
 
   def parse(other), do: {:error, "a service config must be a map, got: #{inspect(other)}"}
 
-  @doc "The policy of the most specific entry that names the method. Entries do not merge."
+  @doc """
+  Returns the policy of the first entry that matches the service and method,
+  then the service only, then all methods. The function does not merge entries.
+  """
   def policy(%__MODULE__{methods: methods}, service, method) do
     Enum.find_value([{service, method}, {service, nil}, {nil, nil}], {:ok, nil}, fn name ->
       case methods do

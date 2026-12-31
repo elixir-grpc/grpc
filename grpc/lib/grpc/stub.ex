@@ -114,7 +114,8 @@ defmodule GRPC.Stub do
       returns its metadata. See `GRPC.Client.ErrorMetadata`. Default is `false`.
     * `:on_request` - for unary and server-streaming calls, a function called
       after dispatch and before waiting for the reply. It receives a zero-arity
-      function that cancels the call, retries included. You can pass it to another process:
+      function. That function cancels the call and all its retries. You can send it
+      to a different process:
 
           owner = self()
           Task.async(fn ->
@@ -133,9 +134,14 @@ defmodule GRPC.Stub do
 
   ### Retries
 
-  Unary calls can be retried as a service config says. Nothing is retried without
-  a policy. A config from the resolver replaces `:default_service_config` of
-  `connect/2`, even when it is an empty object:
+  A service config can set a retry policy for unary calls. Without a policy, the
+  client does not retry a call. A service config from the resolver replaces
+  `:default_service_config` of `connect/2`. An empty object from the resolver
+  also replaces it.
+
+  **The server can process the same request more than one time.** The server can
+  complete a request, but the client can receive no response. Configure retries
+  only for methods that are safe to run again.
 
       GRPC.Stub.connect("localhost:50051",
         default_service_config: %{
@@ -155,23 +161,38 @@ defmodule GRPC.Stub do
         }
       )
 
-  **A retried request can run more than once on the server.** A missing response
-  does not show that the server did nothing. Only give a policy to methods that
-  are safe to repeat.
+  The client uses the first entry that matches the method, in this sequence:
 
-  A `name` with a method wins over one with only a service, which wins over `%{}`.
-  Entries do not merge. A call is retried only when the server or the connection
-  failed it with a listed status before any response headers arrived. The delays
-  grow exponentially with 20% jitter, and `grpc-retry-pushback-ms` from the server
-  replaces them. `:timeout` or `:deadline` covers all attempts and delays.
-  Interceptors and the RPC telemetry span see one call. Later attempts carry
-  `grpc-previous-rpc-attempts`.
+    1. An entry with a `name` that has the service and the method.
+    2. An entry with a `name` that has only the service.
+    3. An entry with a `name` of `%{}`.
 
-  Not supported: streaming RPCs, hedging, transparent retries, and the `timeout`
-  field of `methodConfig`. A request that could not be sent, for example for lack
-  of a connection, is not retried. Gun reports a connection lost during a call as
-  `INTERNAL` and Mint as `UNAVAILABLE`, so on Gun a policy retries that case only
-  if it lists `INTERNAL`.
+  The client does not merge entries. `maxAttempts` includes the first attempt.
+
+  The client retries a call only if all these conditions apply:
+
+    * The server or the connection caused the error.
+    * The status is in `retryableStatusCodes`.
+    * The client received no response headers before the error.
+
+  The delay between attempts increases exponentially, with a jitter of ±20%. A
+  `grpc-retry-pushback-ms` value from the server replaces the delay. A negative or
+  incorrect value prevents more retries. `:timeout` or `:deadline` applies to all
+  attempts and delays together. Interceptors and the RPC telemetry span see only
+  one call. Each retry sends the `grpc-previous-rpc-attempts` header.
+
+  The client does not support these functions:
+
+    * Retries of streaming RPCs
+    * Hedging
+    * Transparent retries
+    * The `timeout` field of `methodConfig`
+
+  The client does not retry a request that it could not send. For example, this
+  occurs if there is no connection. If a connection closes during a call, the
+  adapters report different statuses. Gun reports `INTERNAL`, and Mint reports
+  `UNAVAILABLE`. On Gun, a policy retries this error only if it includes
+  `INTERNAL`.
 
   ### Name collisions
 

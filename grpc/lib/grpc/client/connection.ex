@@ -271,12 +271,13 @@ defmodule GRPC.Client.Connection do
     * `:flap_window` – a connection that dies within this many ms of
       establishing counts as a flap, and consecutive flaps back the redial
       off exponentially instead of redialing immediately (default: 10000)
-    * `:default_service_config` – a service config, as a map with string keys or as
-      JSON, used when the resolver supplies none. See "Retries" in `GRPC.Stub`.
-    * `:max_retry_attempts` – upper bound of a retry policy's `maxAttempts`
-      (default: 5). `1` turns retries off.
-    * `:retry_buffer_size` – a request larger than this many bytes is sent but
-      not retried (default: 262144).
+    * `:default_service_config` – the service config that the client uses if the
+      resolver supplies none. The value is a map with string keys, or a JSON string.
+      See "Retries" in `GRPC.Stub`.
+    * `:max_retry_attempts` – the maximum `maxAttempts` value of a retry policy
+      that the client uses (default: 5). The value `1` stops all retries.
+    * `:retry_buffer_size` – if a request is larger than this number of bytes, the
+      client sends it but does not retry it (default: 262144).
     * `:pool` – connection pool options (map):
       * `:size` – number of persistent connections (default: `1`)
       * `:max_overflow` – max extra connections when pool is saturated; `nil` for no limit (default: `0`)

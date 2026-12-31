@@ -21,7 +21,10 @@ defmodule GRPC.Client.Retry do
           buffer_size: non_neg_integer()
         }
 
-  @doc "The settings of a connection, from its options. Raises on an invalid one."
+  @doc """
+  Makes the retry settings of a connection from its options. Raises an error if
+  an option is incorrect.
+  """
   def new_settings(default_service_config, max_attempts, buffer_size) do
     if not (is_integer(max_attempts) and max_attempts >= 1) do
       raise ArgumentError, ":max_retry_attempts must be a positive integer"
@@ -43,8 +46,9 @@ defmodule GRPC.Client.Retry do
   end
 
   @doc """
-  Applies what the resolver returned. Its service config replaces the default one;
-  an invalid one leaves the config in use.
+  Applies the result from the resolver. A service config from the resolver
+  replaces the default config. If that config is incorrect, the client continues
+  to use the config that it used before.
   """
   def update_settings(settings, resolved) do
     case resolved_config(resolved, settings.default) do
@@ -96,9 +100,9 @@ defmodule GRPC.Client.Retry do
   end
 
   @doc """
-  What applies to one call: `{policy, throttle}`. It is read once for each call, so a
-  config update does not change a call in progress. `policy` is `nil` when the call
-  must not be retried.
+  Returns `{policy, throttle}` for one call. The client reads these values one
+  time for each call. Thus, a config update does not change a call in progress. If
+  `policy` is `nil`, the client must not retry the call.
   """
   def plan(nil = _settings, _path, _message_size), do: {nil, nil}
 
@@ -119,7 +123,7 @@ defmodule GRPC.Client.Retry do
   defp cap(%Policy{} = policy, limit),
     do: %{policy | max_attempts: min(policy.max_attempts, limit)}
 
-  @doc "Counts a successful call towards the throttle."
+  @doc "Records a call without an error in the throttle."
   def record_result(throttle, {:ok, _}), do: Throttle.success(throttle)
   def record_result(throttle, {:ok, _, _}), do: Throttle.success(throttle)
   def record_result(_throttle, _result), do: :ok
@@ -319,7 +323,10 @@ defmodule GRPC.Client.Retry do
     end
   end
 
-  @doc "The delay in milliseconds before a retry: capped exponential, times `jitter`."
+  @doc """
+  Returns the delay in milliseconds before a retry. The delay increases
+  exponentially to a maximum value. Then the function multiplies it by `jitter`.
+  """
   def backoff(%Policy{} = policy, retries, jitter) do
     base =
       try do

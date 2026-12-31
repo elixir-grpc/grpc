@@ -22,7 +22,7 @@ defmodule GRPC.Client.Retry.Attempt do
 
   def take, do: Process.delete(@key) || %__MODULE__{}
 
-  @doc "Records that the response started. Nothing recorded later undoes it."
+  @doc "Records that the response started. After that, no record can change this."
   def response_started, do: record(%__MODULE__{headers?: true})
 
   def record(%__MODULE__{} = attempt) do
@@ -32,6 +32,6 @@ defmodule GRPC.Client.Retry.Attempt do
     end
   end
 
-  @doc "Records a failure that arrived in place of a response."
+  @doc "Records an error that the client received before a response started."
   def failed(origin), do: record(%__MODULE__{headers?: false, origin: origin})
 end

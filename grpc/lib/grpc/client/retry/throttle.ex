@@ -20,7 +20,10 @@ defmodule GRPC.Client.Retry.Throttle do
   def success(nil), do: :ok
   def success(%__MODULE__{} = throttle), do: add(throttle, throttle.ratio)
 
-  @doc "Takes a token for a failed call. Returns `:throttled` at half the tokens or less."
+  @doc """
+  Removes one token for a call with an error. Returns `:throttled` if the number
+  of tokens is 50% of the maximum or less.
+  """
   def failure(nil), do: :ok
 
   def failure(%__MODULE__{} = throttle) do

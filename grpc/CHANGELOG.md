@@ -4,7 +4,7 @@
 
 ### Enhancements
 
-  * Unary calls on both adapters can be retried as a service config's `retryPolicy` and `retryThrottling` say, with the new `:default_service_config`, `:max_retry_attempts` and `:retry_buffer_size` connect options (#239). See "Retries" in `GRPC.Stub`. A policy that the resolver already returns now takes effect.
+  * You can now retry unary calls on both adapters (#239). The `retryPolicy` and `retryThrottling` fields of a service config control the retries. You can use the new connect options `:default_service_config`, `:max_retry_attempts` and `:retry_buffer_size`. See "Retries" in `GRPC.Stub`. The client uses retry policies from the resolver.
   * Use `GRPC.Client.Interceptors.BearerAuth` to fetch a fresh bearer token for each RPC on a shared channel.
   * Pass `return_headers: :lists` to keep repeated response metadata values in wire order. With `return_headers: true`, the last value still wins.
   * Unary and server-streaming calls accept an `:on_request` callback. It receives a function you can call to cancel the request before the first reply or while reading replies.
