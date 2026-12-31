@@ -9,6 +9,8 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
 
   @max_stream_id 0x7FFFFFFF
   @ceiling 5_000
+  # Longer than Cowboy's default :goaway_complete_timeout of 3 seconds.
+  @past_cowboy_default 3_500
   @preface "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
   defmodule BlockingServer do
@@ -139,6 +141,33 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
       end)
     end
 
+    for {label, grace_opts} <- [
+          {"omitted", []},
+          {":infinity", [max_connection_age_grace: :infinity]}
+        ] do
+      test "with the grace #{label}, an RPC can outlast Cowboy's default GOAWAY timeout" do
+        run_aged_server(unquote(grace_opts), fn port ->
+          conn = h2_connect(port)
+          conn = send_get_feature(conn, 1)
+          assert_receive {:in_flight, rpc}, @ceiling
+          rpc_ref = Process.monitor(rpc)
+
+          {conn, {:goaway, 1, :no_error, _}} = next_frame(conn, &goaway?(&1, 1))
+          refute_receive {:DOWN, ^rpc_ref, :process, ^rpc, _reason}, @past_cowboy_default
+          send(rpc, :release)
+
+          {conn, data_frame} = next_frame(conn, &match?({:data, 1, _, _, _}, &1))
+          body = elem(data_frame, 3)
+          assert {:ok, %Routeguide.Feature{name: "done"}} = decode_reply(body)
+
+          {conn, {:headers, 1, :fin, _, _}} =
+            next_frame(conn, &match?({:headers, 1, :fin, _, _}, &1))
+
+          assert :closed = next_frame(conn, fn _ -> false end)
+        end)
+      end
+    end
+
     test "closes the connection when the grace ends, and stops the RPC that is still open" do
       run_aged_server([max_connection_age_grace: 100], fn port ->
         conn = h2_connect(port)
@@ -194,7 +223,10 @@ defmodule GRPC.Server.Adapters.CowboyConnectionAgeTest do
       :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false, nodelay: true])
 
     on_exit(fn -> :gen_tcp.close(socket) end)
-    :ok = :gen_tcp.send(socket, [@preface, :cow_http2.settings(%{})])
+    # Without the ack, Cowboy's :settings_timeout closes a long-lived connection.
+    :ok =
+      :gen_tcp.send(socket, [@preface, :cow_http2.settings(%{}), :cow_http2.settings_ack()])
+
     %{socket: socket, buffer: <<>>, hpack: :cow_hpack.init()}
   end
 
