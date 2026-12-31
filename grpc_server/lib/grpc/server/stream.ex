@@ -32,6 +32,7 @@ defmodule GRPC.Server.Stream do
             payload: nil,
             adapter: nil,
             local: nil,
+            orca: nil,
             access_mode: :grpc,
             deadline: nil,
             compressor: nil,

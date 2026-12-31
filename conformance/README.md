@@ -102,3 +102,19 @@ application-wide setting with no per-call option.
 - `lib/conformance/message.ex`: builds structs from the maps the JSON codec decodes to.
 - `lib/conformance/pinned_cert.ex`: trusts exactly the self-signed certificates the runner
   provides.
+
+## ORCA server interoperability
+
+The server job also runs the [grpc-go interop client](https://github.com/grpc/grpc-go/blob/v1.85.0/interop/test_utils.go#L893-L989)
+against an Elixir endpoint on an ephemeral loopback port. The `orca_per_rpc` case
+checks the binary trailer. The `orca_oob` case changes the metrics twice and
+checks the reports received by the Go load balancer over its subscription.
+
+Run from the repository root with Go 1.26 and Elixir:
+
+```sh
+cd interop
+GOBIN="$PWD/_build/bin" go install google.golang.org/grpc/interop/client@v1.85.0
+mix deps.get
+mix run --no-start script/orca.exs "$PWD/_build/bin/client"
+```
