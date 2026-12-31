@@ -112,6 +112,7 @@ defmodule GRPC.Client.ConnectionSupervisedTest do
       assert :persistent_term.get({Connection, :retry_settings, name}, nil) == nil
 
       stop_supervised!({Connection, name})
+      wait_until(fn -> Registry.lookup(GRPC.Client.Registry, {Connection, name}) == [] end)
       assert Connection.retry_settings(name) == nil
 
       start_supervised!({Connection, opts})
