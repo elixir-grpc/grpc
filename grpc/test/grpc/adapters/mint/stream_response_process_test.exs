@@ -286,29 +286,29 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcessTest do
   end
 
   describe "two readers" do
-    test_with_params(
-      "both finish, one with the error",
-      fn events, metadata?, expected ->
-        {:ok, pid} = start(metadata?: metadata?)
-        Process.unlink(pid)
-        monitor = Process.monitor(pid)
-        readers = [blocked_reader(pid), blocked_reader(pid)]
+    test "both finish and only one receives the error" do
+      assert_two_readers([error: :lost], error: :lost)
+    end
 
-        send_events(pid, events)
+    test "both finish when the stream is empty" do
+      assert_two_readers([headers: [@content_type], trailers: @ok], [])
+    end
 
-        assert readers |> Task.await_many() |> Enum.concat() |> Enum.sort() == expected
-        assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
-      end,
-      do: [
-        {[error: :lost], false, [error: :lost]},
-        {[headers: [{"content-type", "application/grpc"}], trailers: [{"grpc-status", "0"}]],
-         false, []},
-        {[
-           data: <<0, 0, 0, 0, 12, 10, 10, 72, 101, 108, 108, 111, 32, 76, 117, 105, 115>>,
-           error: :lost
-         ], false, [error: :lost, ok: %Helloworld.HelloReply{message: "Hello Luis"}]}
-      ]
-    )
+    test "a message and a terminal error are each delivered once" do
+      assert_two_readers([data: @hello, error: :lost], error: :lost, ok: hello())
+    end
+  end
+
+  defp assert_two_readers(events, expected) do
+    {:ok, pid} = start(metadata?: false)
+    Process.unlink(pid)
+    monitor = Process.monitor(pid)
+    readers = [blocked_reader(pid), blocked_reader(pid)]
+
+    send_events(pid, events)
+
+    assert readers |> Task.await_many() |> Enum.concat() |> Enum.sort() == expected
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
   end
 
   describe "a stopped process" do
