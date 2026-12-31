@@ -24,7 +24,7 @@ defmodule GRPC.Client.Pool.Server do
     defmodule Channel do
       use GRPC.Client.Pool.Server.DeriveAccess
 
-      defstruct [:id, :open_streams, :channel, :monitor_ref, draining: false]
+      defstruct [:id, :open_streams, :channel, :monitor_ref, draining: false, down: false]
 
       @type id :: reference()
 
@@ -33,7 +33,8 @@ defmodule GRPC.Client.Pool.Server do
               open_streams: non_neg_integer(),
               channel: GRPC.Channel.t(),
               monitor_ref: reference() | nil,
-              draining: boolean()
+              draining: boolean(),
+              down: boolean()
             }
     end
 
@@ -49,7 +50,12 @@ defmodule GRPC.Client.Pool.Server do
             }
     end
 
-    defstruct channels: %{}, config: %{}, leases_by_channel_id: %{}, leases_by_monitor_ref: %{}
+    defstruct channels: %{},
+              config: %{},
+              leases_by_channel_id: %{},
+              leases_by_monitor_ref: %{},
+              health: :up,
+              last_error: nil
 
     @type t :: %__MODULE__{
             channels: %{Channel.id() => Channel.t()},
@@ -77,23 +83,33 @@ defmodule GRPC.Client.Pool.Server do
 
   @impl GenServer
   def handle_continue(:open_connections, state) do
-    {:noreply, Implementation.init(state)}
+    {:noreply, state |> Implementation.init() |> report_health()}
   end
 
   @impl GenServer
+  def handle_call(:health, _from, state) do
+    reply =
+      case Implementation.health(state) do
+        :failed -> {:error, state.last_error || :no_connection}
+        health -> health
+      end
+
+    {:reply, reply, state}
+  end
+
   def handle_call(:take_channel, {caller_pid, _tag} = _from, state) do
     case Implementation.take_channel(state, caller_pid) do
       {nil, _monitor_ref, state} ->
         # No usable connection (every one died or drains, and the pool could not open
         # a new one) differs from every connection being at its stream limit.
-        if Implementation.live_channel_count(state) == 0 do
-          {:reply, {:error, :no_connection}, state}
+        if Implementation.usable_channel_count(state) == 0 do
+          {:reply, {:error, :no_connection}, state |> report_health() |> report_failed()}
         else
-          {:reply, nil, state}
+          {:reply, nil, report_health(state)}
         end
 
-      {channel, monitor_ref, state} ->
-        {:reply, {channel, monitor_ref}, state}
+      {channel, monitor_ref, new_state} ->
+        {:reply, {channel, monitor_ref}, report_if_resized(new_state, state)}
     end
   end
 
@@ -108,15 +124,19 @@ defmodule GRPC.Client.Pool.Server do
   @impl GenServer
   def handle_cast({:return_channel, _wrapped_channel, monitor_ref}, state)
       when is_reference(monitor_ref) do
-    {state, _ref} = Implementation.return_channel(state, monitor_ref)
+    {new_state, _ref} = Implementation.return_channel(state, monitor_ref)
     Process.demonitor(monitor_ref, [:flush])
-    {:noreply, state}
+    {:noreply, report_if_resized(new_state, state)}
   end
 
   def handle_cast({:return_channel, wrapped_channel, caller_pid}, state) do
-    {state, monitor_ref} = Implementation.return_channel(state, wrapped_channel, caller_pid)
-    if monitor_ref, do: Process.demonitor(monitor_ref, [:flush])
-    {:noreply, state}
+    {new_state, monitor_ref} = Implementation.return_channel(state, wrapped_channel, caller_pid)
+
+    if monitor_ref do
+      Process.demonitor(monitor_ref, [:flush])
+    end
+
+    {:noreply, report_if_resized(new_state, state)}
   end
 
   @impl GenServer
@@ -125,7 +145,7 @@ defmodule GRPC.Client.Pool.Server do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     {state, monitor_refs} = Implementation.handle_down(state, ref)
     Enum.each(monitor_refs, &Process.demonitor(&1, [:flush]))
-    {:noreply, state}
+    {:noreply, report_health(state)}
   end
 
   @impl GenServer
@@ -134,7 +154,7 @@ defmodule GRPC.Client.Pool.Server do
   def handle_info({:gun_down, pid, _protocol, _reason, _killed_streams}, state) do
     {state, monitor_refs} = Implementation.handle_connection_process_crush(state, pid)
     Enum.each(monitor_refs, &Process.demonitor/1)
-    {:noreply, state}
+    {:noreply, report_health(state)}
   end
 
   @impl GenServer
@@ -144,13 +164,17 @@ defmodule GRPC.Client.Pool.Server do
   def handle_info({:elixir_grpc, :connection_down, pid}, state) do
     {state, monitor_refs} = Implementation.handle_connection_process_crush(state, pid)
     Enum.map(monitor_refs, &Process.demonitor/1)
-    {:noreply, state}
+    {:noreply, report_health(state)}
+  end
+
+  def handle_info({:elixir_grpc, :transport, pid, status}, state) do
+    {:noreply, state |> Implementation.handle_transport(pid, status) |> report_health()}
   end
 
   @impl GenServer
   # A Mint connection got GOAWAY and waits for its open calls. Send new calls elsewhere.
   def handle_info({:elixir_grpc, :draining, pid}, state) do
-    {:noreply, Implementation.handle_draining(state, pid)}
+    {:noreply, state |> Implementation.handle_draining(pid) |> report_health()}
   end
 
   @impl GenServer
@@ -173,7 +197,7 @@ defmodule GRPC.Client.Pool.Server do
   def handle_info({:EXIT, pid, _reason}, state) do
     {state, monitor_refs} = Implementation.handle_connection_process_crush(state, pid)
     Enum.map(monitor_refs, &Process.demonitor/1)
-    {:noreply, state}
+    {:noreply, report_health(state)}
   end
 
   @impl GenServer
@@ -182,6 +206,36 @@ defmodule GRPC.Client.Pool.Server do
     |> Map.values()
     |> Enum.each(fn %State.Channel{channel: ch} -> ch.adapter.disconnect(ch) end)
   end
+
+  # Health is a scan of the pool. A lease changes it only when it adds or removes a
+  # connection, so calls do not pay for the scan.
+  defp report_if_resized(new_state, old_state) do
+    if map_size(new_state.channels) == map_size(old_state.channels) do
+      new_state
+    else
+      report_health(new_state)
+    end
+  end
+
+  defp report_health(%State{config: %Config{watcher: watcher} = config} = state) do
+    health = Implementation.health(state)
+
+    if health != state.health and watcher != nil do
+      send(watcher, {:elixir_grpc, :pool_health, config.pool_ref, health})
+    end
+
+    %{state | health: health}
+  end
+
+  # A pool that started empty, or stayed empty, changes nothing to report. The
+  # watcher may have had only this address then and have others now.
+  defp report_failed(%State{health: :failed, config: %Config{watcher: watcher} = config} = state)
+       when is_pid(watcher) do
+    send(watcher, {:elixir_grpc, :pool_health, config.pool_ref, :failed})
+    state
+  end
+
+  defp report_failed(state), do: state
 
   defp via_tuple(pool_ref) do
     {:via, Registry, {GRPC.Client.Pool.Registry, {__MODULE__, pool_ref}}}

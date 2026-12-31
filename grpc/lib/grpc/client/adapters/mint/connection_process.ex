@@ -688,6 +688,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
       {:stop, :normal, state}
     end
 
+    # The parent takes a reconnecting transport out of its picks.
+    defp notify_transport(state, status) do
+      send(state.parent, {:elixir_grpc, :transport, self(), status})
+    end
+
     defp maybe_attempt_reconnect(%{retry: 0} = state), do: connection_down(state)
 
     defp maybe_attempt_reconnect(%{retry_attempt: attempt} = state)
@@ -745,6 +750,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
               pings_unacked: 0
           }
 
+          notify_transport(new_state, :up)
           {:next_state, :open, observe_settings(new_state), keepalive_actions(new_state)}
 
         {:error, reason} ->
@@ -759,6 +765,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
           )
 
           maybe_connect_error(state.telemetry_metadata, reason)
+          notify_transport(state, :down)
           timeout = state.retry_timeout_ms || retry_timeout(next_attempt)
 
           {:next_state, :backoff, %{state | retry_attempt: next_attempt},

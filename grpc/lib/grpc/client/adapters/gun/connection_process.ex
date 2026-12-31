@@ -64,6 +64,14 @@ if Code.ensure_loaded?(:gun) do
       :exit, {reason, {GenServer, :call, _}} -> {:error, reason}
     end
 
+    # Returns the current transport status. Every later change reaches `watcher` as
+    # `{:elixir_grpc, :transport, pid, :up | :down}`.
+    def watch(connection_process_pid, watcher) do
+      GenServer.call(connection_process_pid, {:watch, watcher})
+    catch
+      :exit, _reason -> :down
+    end
+
     def disconnect(connection_process_pid) when is_pid(connection_process_pid) do
       GenServer.call(connection_process_pid, :disconnect)
     catch
@@ -135,6 +143,7 @@ if Code.ensure_loaded?(:gun) do
              generation: 0,
              max_concurrent_streams: :unknown,
              status: :connecting,
+             watcher: nil,
              waiters: [],
              await_timer: Process.send_after(self(), :await_up_timeout, await_timeout)
            }}
@@ -152,6 +161,10 @@ if Code.ensure_loaded?(:gun) do
 
     def handle_call(:await_up, from, %{status: :connecting} = state) do
       {:noreply, %{state | waiters: [from | state.waiters]}}
+    end
+
+    def handle_call({:watch, watcher}, _from, %{status: status} = state) do
+      {:reply, status, %{state | watcher: watcher}}
     end
 
     def handle_call(:disconnect, _from, %{gun_pid: gun_pid} = state) do
@@ -262,6 +275,7 @@ if Code.ensure_loaded?(:gun) do
         state |> metadata() |> Map.put(:reconnect, true)
       )
 
+      notify_watcher(state, :up)
       {:noreply, %{state | generation: generation, max_concurrent_streams: :unknown, status: :up}}
     end
 
@@ -302,6 +316,7 @@ if Code.ensure_loaded?(:gun) do
 
       metadata = Map.put(metadata(state), :reason, reason)
       Telemetry.execute(:down, %{streams_terminated: killed_count}, metadata)
+      notify_watcher(new_state, :down)
       {:noreply, %{new_state | max_concurrent_streams: :unknown, status: :down}}
     end
 
@@ -414,6 +429,12 @@ if Code.ensure_loaded?(:gun) do
       )
 
       :ok
+    end
+
+    defp notify_watcher(%{watcher: nil}, _status), do: :ok
+
+    defp notify_watcher(%{watcher: watcher}, status) do
+      send(watcher, {:elixir_grpc, :transport, self(), status})
     end
 
     defp open({:local, socket_path}, _port, open_opts), do: :gun.open_unix(socket_path, open_opts)

@@ -46,7 +46,31 @@ defmodule GRPC.Client.Adapter do
   """
   @callback cancel(stream :: Stream.t()) :: :ok | {:error, any()}
 
-  @optional_callbacks validate_opts: 1
+  @doc """
+  Returns the transport status of a connected channel and registers `watcher`.
+
+  An adapter whose connection process stays alive while it reconnects sends
+  `{:elixir_grpc, :transport, conn_pid, :up | :down}` on each later change, so that
+  no new calls go to it in the meantime. A new watcher replaces the previous one.
+  Adapters that send these messages to the process that called `connect/2` do
+  not need this callback.
+  """
+  @callback watch_transport(channel :: struct(), watcher :: pid()) :: :up | :down
+
+  @optional_callbacks validate_opts: 1, watch_transport: 2
+
+  @doc false
+  @spec transport_status(struct(), pid()) :: :up | :down
+  def transport_status(%{adapter: adapter, adapter_payload: %{conn_pid: pid}} = channel, watcher)
+      when is_pid(pid) do
+    if function_exported?(adapter, :watch_transport, 2) do
+      adapter.watch_transport(channel, watcher)
+    else
+      :up
+    end
+  end
+
+  def transport_status(_channel, _watcher), do: :up
 
   @doc false
   @spec decode_reply(module(), binary(), module()) :: {:ok, term()} | {:error, %GRPC.RPCError{}}
