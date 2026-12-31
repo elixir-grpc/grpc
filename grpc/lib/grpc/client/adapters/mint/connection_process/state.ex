@@ -21,8 +21,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       max_concurrent_streams: :unknown,
       settings_known?: false,
       pings_unacked: 0,
-      notify_drain: false,
-      draining: false
+      notify_drain: false
     ]
 
     def new(conn, opts) do

@@ -7,7 +7,12 @@ if Code.ensure_loaded?(Mint.HTTP) do
     #  connection/request window size, splitting a given payload into appropriate sized chunks
     #  and streaming those to the server using an internal queue.
 
-    use GenServer
+    @behaviour :gen_statem
+
+    # GOAWAY moves an open connection into draining until accepted streams
+    # finish. Both phases keep pinging. Only backoff retries a failed connect.
+    @check_status {:next_event, :internal, :check_connection_status}
+    @flush {:next_event, :internal, :process_request_stream_queue}
 
     alias GRPC.Client.Adapter
     alias GRPC.Client.Adapters.Mint.ConnectionProcess.State
@@ -36,13 +41,15 @@ if Code.ensure_loaded?(Mint.HTTP) do
     @mint_default_connect_timeout 30_000
 
     @doc """
-    Starts and link connection process
+    Starts and links the connection process.
     """
     def start_link(scheme, host, port, opts) do
       opts = Keyword.put(opts, :parent, self())
-      GenServer.start_link(__MODULE__, {scheme, host, port, opts})
+      :gen_statem.start_link(__MODULE__, {scheme, host, port, opts}, [])
     end
 
+    # GenServer.call and :gen_statem share the call protocol. Keep the existing
+    # exit shape for Adapter.call redaction and callers that catch timeouts.
     @doc """
     Sends a request to the connected server.
 
@@ -76,7 +83,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     @doc """
-    cancels an open request request
+    Cancels an open request.
 
     `timeout` bounds the wait for the connection process to acknowledge the
     cancellation, for callers that are already past a deadline of their own.
@@ -86,6 +93,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     ## Callbacks
+
+    @impl true
+    def callback_mode, do: :handle_event_function
 
     @impl true
     def init({scheme, host, port, opts}) do
@@ -111,11 +121,8 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
           Telemetry.execute(:connected, %{generation: 1}, Map.put(metadata, :reconnect, false))
 
-          {:ok,
-           conn
-           |> State.new(state_opts ++ keepalive_opts)
-           |> observe_settings()
-           |> schedule_keepalive()}
+          state = conn |> State.new(state_opts ++ keepalive_opts) |> observe_settings()
+          {:ok, :open, state, keepalive_actions(state)}
 
         {:error, reason} ->
           Logger.error(
@@ -137,60 +144,30 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     @impl true
-    def handle_call(:disconnect, from, state) do
-      # TODO add a code to if disconnect is brutal we just  stop if is friendly we wait for pending requests
+    def handle_event({:call, from}, :disconnect, _phase, state) do
       # :ssl.close/1 can wait up to 5 seconds for the peer, so reply before the close.
-      GenServer.reply(from, :ok)
+      :gen_statem.reply(from, :ok)
       {:ok, conn} = Mint.HTTP.close(state.conn)
       {:stop, :normal, State.update_conn(state, conn)}
     end
 
-    def handle_call(_request, _from, %{conn: %Mint.HTTP2{state: :closed}} = state) do
-      {:reply, {:error, @connection_closed_error}, state}
+    def handle_event({:call, from}, _request, :backoff, state) do
+      {:keep_state, state, [{:reply, from, {:error, @connection_closed_error}}]}
     end
 
-    def handle_call(
-          {:request, method, path, headers, :stream, {stream_response_pid, codec}},
-          _from,
-          state
-        ) do
-      case Mint.HTTP.request(state.conn, method, path, headers, :stream) do
-        {:ok, conn, request_ref} ->
-          monitor_ref = if is_pid(stream_response_pid), do: Process.monitor(stream_response_pid)
-
-          new_state =
-            state
-            |> State.update_conn(conn)
-            |> State.put_empty_ref_state(
-              request_ref,
-              stream_response_pid,
-              monitor_ref,
-              codec
-            )
-
-          emit_streams(new_state)
-          {:reply, {:ok, %{request_ref: request_ref}}, new_state}
-
-        {:error, conn, reason} ->
-          new_state = State.update_conn(state, conn)
-          {:reply, {:error, reason}, new_state, {:continue, :check_connection_status}}
-      end
-    end
-
-    def handle_call(
+    def handle_event(
+          {:call, from},
           {:request, method, path, headers, body, {stream_response_pid, codec}},
-          _from,
+          _phase,
           state
         ) do
       case Mint.HTTP.request(state.conn, method, path, headers, :stream) do
         {:ok, conn, request_ref} ->
-          queue = :queue.in({request_ref, body, nil}, state.request_stream_queue)
           monitor_ref = if is_pid(stream_response_pid), do: Process.monitor(stream_response_pid)
 
           new_state =
             state
             |> State.update_conn(conn)
-            |> State.update_request_stream_queue(queue)
             |> State.put_empty_ref_state(
               request_ref,
               stream_response_pid,
@@ -199,51 +176,57 @@ if Code.ensure_loaded?(Mint.HTTP) do
             )
 
           emit_streams(new_state)
+          reply = {:reply, from, {:ok, %{request_ref: request_ref}}}
 
-          {:reply, {:ok, %{request_ref: request_ref}}, new_state,
-           {:continue, :process_request_stream_queue}}
+          case body do
+            :stream ->
+              {:keep_state, new_state, [reply]}
+
+            payload ->
+              queue = :queue.in({request_ref, payload, nil}, new_state.request_stream_queue)
+              {:keep_state, State.update_request_stream_queue(new_state, queue), [reply, @flush]}
+          end
 
         {:error, conn, reason} ->
-          new_state = State.update_conn(state, conn)
-          {:reply, {:error, reason}, new_state, {:continue, :check_connection_status}}
+          {:keep_state, State.update_conn(state, conn),
+           [{:reply, from, {:error, reason}}, @check_status]}
       end
     end
 
-    def handle_call({:stream_body, request_ref, :eof}, _from, state) do
+    def handle_event({:call, from}, {:stream_body, request_ref, :eof}, _phase, state) do
       if State.has_request_ref(state, request_ref) do
         case Mint.HTTP.stream_request_body(state.conn, request_ref, :eof) do
           {:ok, conn} ->
-            {:reply, :ok, State.update_conn(state, conn)}
+            {:keep_state, State.update_conn(state, conn), [{:reply, from, :ok}]}
 
           {:error, conn, %Mint.HTTPError{reason: :unknown_request_to_stream}} ->
-            {:reply, :ok, State.update_conn(state, conn)}
+            {:keep_state, State.update_conn(state, conn), [{:reply, from, :ok}]}
 
           {:error, conn, %Mint.HTTPError{reason: :closed_for_writing}} ->
             state = state |> State.update_conn(conn) |> drop_unsendable_stream(request_ref)
-            {:reply, {:error, @goaway_error}, state, {:continue, :check_connection_status}}
+            {:keep_state, state, [{:reply, from, {:error, @goaway_error}}, @check_status]}
 
           {:error, conn, error} ->
-            {:reply, {:error, error}, State.update_conn(state, conn),
-             {:continue, :check_connection_status}}
+            {:keep_state, State.update_conn(state, conn),
+             [{:reply, from, {:error, error}}, @check_status]}
         end
       else
-        {:reply, :ok, state}
+        {:keep_state, state, [{:reply, from, :ok}]}
       end
     end
 
-    def handle_call({:stream_body, request_ref, _body}, _from, state)
+    def handle_event({:call, from}, {:stream_body, request_ref, _body}, _phase, state)
         when not State.has_request_ref(state, request_ref) do
-      {:reply, {:error, @request_cancelled_error}, state}
+      {:keep_state, state, [{:reply, from, {:error, @request_cancelled_error}}]}
     end
 
-    def handle_call({:stream_body, request_ref, body}, from, state) do
+    def handle_event({:call, from}, {:stream_body, request_ref, body}, _phase, state) do
       queue = :queue.in({request_ref, body, from}, state.request_stream_queue)
 
-      {:noreply, State.update_request_stream_queue(state, queue),
-       {:continue, :process_request_stream_queue}}
+      {:keep_state, State.update_request_stream_queue(state, queue), [@flush]}
     end
 
-    def handle_call({:cancel_request, request_ref}, _from, state)
+    def handle_event({:call, from}, {:cancel_request, request_ref}, phase, state)
         when State.has_request_ref(state, request_ref) do
       state
       |> State.stream_response_pid(request_ref)
@@ -253,45 +236,52 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
       case Mint.HTTP2.cancel_request(state.conn, request_ref) do
         {:ok, conn} ->
-          {:reply, :ok, State.update_conn(state, conn)}
+          actions =
+            if phase == :draining do
+              [{:reply, from, :ok}, @check_status]
+            else
+              [{:reply, from, :ok}]
+            end
+
+          {:keep_state, State.update_conn(state, conn), actions}
 
         {:error, conn, error} ->
-          {:reply, {:error, error}, retire_connection(state, conn),
-           {:continue, :check_connection_status}}
+          {:keep_state, retire_connection(state, conn),
+           [{:reply, from, {:error, error}}, @check_status]}
       end
     end
 
-    def handle_call({:cancel_request, _request_ref}, _from, state) do
-      {:reply, :ok, state}
+    def handle_event({:call, from}, {:cancel_request, _request_ref}, _phase, state) do
+      {:keep_state, state, [{:reply, from, :ok}]}
     end
 
-    @impl true
-    def handle_info(:reconnect, state) do
+    def handle_event(:state_timeout, :reconnect, :backoff, state) do
       maybe_attempt_reconnect(state)
     end
 
-    def handle_info(:keepalive, state) do
-      state
-      |> schedule_keepalive()
-      |> handle_keepalive()
+    def handle_event(:state_timeout, :keepalive, phase, state) when phase in [:open, :draining] do
+      handle_keepalive(phase, state)
     end
 
-    def handle_info({:DOWN, monitor_ref, :process, pid, reason}, state) do
+    # Late socket messages from the retired connection cannot start a second retry chain.
+    def handle_event(:info, _message, :backoff, state), do: {:keep_state, state}
+
+    def handle_event(:info, {:DOWN, monitor_ref, :process, pid, reason}, _phase, state) do
       case State.find_request_ref_by_monitor_ref(state, monitor_ref) do
         nil ->
-          {:noreply, state}
+          {:keep_state, state}
 
         request_ref ->
           new_state = cancel_dead_stream(state, request_ref, pid, reason)
-          {:noreply, new_state, {:continue, :check_connection_status}}
+          {:keep_state, new_state, [@check_status]}
       end
     end
 
-    def handle_info(message, state) do
+    def handle_event(:info, message, phase, state) do
       case Mint.HTTP.stream(state.conn, message) do
         :unknown ->
           Logger.debug(fn -> "Received unknown message: " <> inspect(message) end)
-          {:noreply, state}
+          {:keep_state, state}
 
         {:ok, conn, responses} ->
           state =
@@ -309,20 +299,19 @@ if Code.ensure_loaded?(Mint.HTTP) do
             end
 
           state = observe_settings(state)
-          check_connection_status(state, nil)
+          check_connection_status(phase, state, nil)
 
         {:error, conn, error, _responses} ->
           state = State.update_conn(state, conn)
-          check_connection_status(state, error)
+          check_connection_status(phase, state, error)
       end
     end
 
-    @impl true
-    def handle_continue(:check_connection_status, state) do
-      check_connection_status(state, nil)
+    def handle_event(:internal, :check_connection_status, phase, state) do
+      check_connection_status(phase, state, nil)
     end
 
-    def handle_continue(:process_request_stream_queue, state) do
+    def handle_event(:internal, :process_request_stream_queue, _phase, state) do
       {{:value, request}, queue} = :queue.out(state.request_stream_queue)
       {ref, body, _from} = request
       window_size = get_window_size(state.conn, ref)
@@ -331,7 +320,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       cond do
         # Do nothing, wait for server (on stream/2) to give us more window size
         window_size == 0 ->
-          {:noreply, state}
+          {:keep_state, state}
 
         IO.iodata_length(body) > window_size ->
           chunk_body_and_enqueue_rest(request, dequeued_state)
@@ -342,7 +331,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
     end
 
     @impl true
-    def terminate(reason, state) do
+    def terminate(reason, _phase, state) do
       Telemetry.execute(
         :stopped,
         %{streams_terminated: map_size(state.requests)},
@@ -352,28 +341,30 @@ if Code.ensure_loaded?(Mint.HTTP) do
       :normal
     end
 
-    defp schedule_keepalive(%{keepalive: interval} = state) when is_integer(interval) do
-      Process.send_after(self(), :keepalive, interval)
-      state
+    defp keepalive_actions(%{keepalive: interval}) when is_integer(interval) do
+      [{:state_timeout, interval, :keepalive}]
     end
 
-    defp schedule_keepalive(state), do: state
+    defp keepalive_actions(_state), do: []
 
-    defp handle_keepalive(%{conn: %Mint.HTTP2{state: :closed}} = state), do: {:noreply, state}
-
-    defp handle_keepalive(%{pings_unacked: unacked, keepalive_tolerance: tolerance} = state)
+    defp handle_keepalive(
+           phase,
+           %{pings_unacked: unacked, keepalive_tolerance: tolerance} = state
+         )
          when is_integer(tolerance) and unacked >= tolerance do
       Logger.warning(
         "Closing connection to #{state.scheme}://#{state.host}:#{state.port} after #{unacked} unacknowledged keepalive pings"
       )
 
-      close_connection(state, :keepalive_timeout)
+      close_connection(state, phase, :keepalive_timeout)
     end
 
-    defp handle_keepalive(state) do
+    defp handle_keepalive(phase, state) do
       case Mint.HTTP2.ping(state.conn) do
         {:ok, conn, _ref} ->
-          {:noreply, %{State.update_conn(state, conn) | pings_unacked: state.pings_unacked + 1}}
+          {:keep_state,
+           %{State.update_conn(state, conn) | pings_unacked: state.pings_unacked + 1},
+           keepalive_actions(state)}
 
         {:error, conn, reason} ->
           Logger.warning(
@@ -382,16 +373,16 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
           state
           |> State.update_conn(conn)
-          |> close_connection(reason)
+          |> close_connection(phase, reason)
       end
     end
 
-    defp close_connection(state, reason) do
+    defp close_connection(state, phase, reason) do
       {:ok, conn} = Mint.HTTP.close(state.conn)
 
       state
       |> State.update_conn(conn)
-      |> finish_all_pending_requests(reason)
+      |> finish_all_pending_requests(phase, reason)
     end
 
     defp acknowledge_pongs(state, responses) do
@@ -517,7 +508,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         |> Enum.split_with(&match?({^request_ref, _body, _from}, &1))
 
       for {_ref, _body, from} <- dropped, not is_nil(from) do
-        GenServer.reply(from, {:error, @request_cancelled_error})
+        :gen_statem.reply(from, {:error, @request_cancelled_error})
       end
 
       State.update_request_stream_queue(state, :queue.from_list(kept))
@@ -535,7 +526,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
             |> State.update_conn(conn)
             |> State.update_request_stream_queue(queue)
 
-          {:noreply, new_state}
+          {:keep_state, new_state}
 
         {:error, conn, %Mint.HTTPError{reason: :closed_for_writing}} ->
           fail_unsendable_stream(state, conn, request_ref, from)
@@ -545,16 +536,14 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
           state =
             if from != nil do
-              # We need an explicit reply here because the process that called this GenServer
-              # isn't the same one that's expecting the reply.
-              GenServer.reply(from, {:error, error})
+              :gen_statem.reply(from, {:error, error})
 
               state
             else
               fail_unsent_request(state, request_ref, error)
             end
 
-          {:noreply, state, {:continue, :check_connection_status}}
+          {:keep_state, state, [@check_status]}
       end
     end
 
@@ -564,10 +553,10 @@ if Code.ensure_loaded?(Mint.HTTP) do
       case stream_body(state.conn, request_ref, body, send_eof?) do
         {:ok, conn} ->
           if not send_eof? do
-            GenServer.reply(from, :ok)
+            :gen_statem.reply(from, :ok)
           end
 
-          check_request_stream_queue(State.update_conn(state, conn))
+          {:keep_state, State.update_conn(state, conn), queue_actions(state)}
 
         {:error, conn, %Mint.HTTPError{reason: :closed_for_writing}} ->
           fail_unsendable_stream(state, conn, request_ref, from)
@@ -577,14 +566,14 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
           state =
             if not send_eof? do
-              GenServer.reply(from, {:error, error})
+              :gen_statem.reply(from, {:error, error})
 
               state
             else
               fail_unsent_request(state, request_ref, error)
             end
 
-          {:noreply, state, {:continue, :check_connection_status}}
+          {:keep_state, state, [@check_status]}
       end
     end
 
@@ -604,8 +593,12 @@ if Code.ensure_loaded?(Mint.HTTP) do
     # close when the drain ends.
     defp fail_unsendable_stream(state, conn, request_ref, from) do
       state = state |> State.update_conn(conn) |> drop_unsendable_stream(request_ref)
-      if from, do: GenServer.reply(from, {:error, @goaway_error})
-      check_connection_status(state, nil)
+
+      if from do
+        :gen_statem.reply(from, {:error, @goaway_error})
+      end
+
+      {:keep_state, state, [@check_status]}
     end
 
     defp drop_unsendable_stream(state, request_ref) do
@@ -634,11 +627,11 @@ if Code.ensure_loaded?(Mint.HTTP) do
       Mint.HTTP.stream_request_body(conn, request_ref, body)
     end
 
-    def check_request_stream_queue(state) do
+    defp queue_actions(state) do
       if :queue.is_empty(state.request_stream_queue) do
-        {:noreply, state}
+        []
       else
-        {:noreply, state, {:continue, :process_request_stream_queue}}
+        [@flush]
       end
     end
 
@@ -656,7 +649,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       )
     end
 
-    defp finish_all_pending_requests(state, reason) do
+    defp finish_all_pending_requests(state, phase, reason) do
       count = map_size(state.requests)
       metadata = Map.put(state.telemetry_metadata, :reason, reason)
       Telemetry.execute(:down, %{streams_terminated: count}, metadata)
@@ -664,7 +657,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
       # Several sends can be waiting on one stream. Reply to every sender,
       # then finish each request and remove its monitor exactly once.
       for {_, _, from} <- :queue.to_list(state.request_stream_queue), not is_nil(from) do
-        GenServer.reply(from, {:error, @connection_closed_error})
+        :gen_statem.reply(from, {:error, @connection_closed_error})
       end
 
       clean_state =
@@ -677,9 +670,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
       if count > 0, do: emit_streams(clean_state)
 
-      # A failed attempt already scheduled the next retry; ignore duplicate close events.
-      if clean_state.retry_attempt > 0 do
-        {:noreply, clean_state}
+      # The pool already opened a replacement for a draining connection.
+      if phase == :draining and state.notify_drain do
+        connection_down(clean_state)
       else
         maybe_attempt_reconnect(clean_state)
       end
@@ -690,16 +683,12 @@ if Code.ensure_loaded?(Mint.HTTP) do
       StreamResponseProcess.done(pid)
     end
 
-    # The pool already opened a replacement for a draining connection.
-    defp maybe_attempt_reconnect(%{draining: true} = state) do
+    defp connection_down(state) do
       send(state.parent, {:elixir_grpc, :connection_down, self()})
       {:stop, :normal, state}
     end
 
-    defp maybe_attempt_reconnect(%{retry: 0} = state) do
-      send(state.parent, {:elixir_grpc, :connection_down, self()})
-      {:stop, :normal, state}
-    end
+    defp maybe_attempt_reconnect(%{retry: 0} = state), do: connection_down(state)
 
     defp maybe_attempt_reconnect(%{retry_attempt: attempt} = state)
          when State.retries_exhausted?(state) do
@@ -713,8 +702,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
         reconnect_metadata(state, attempt)
       )
 
-      send(state.parent, {:elixir_grpc, :connection_down, self()})
-      {:stop, :normal, state}
+      connection_down(state)
     end
 
     defp maybe_attempt_reconnect(state) do
@@ -757,7 +745,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
               pings_unacked: 0
           }
 
-          {:noreply, observe_settings(new_state)}
+          {:next_state, :open, observe_settings(new_state), keepalive_actions(new_state)}
 
         {:error, reason} ->
           Logger.warning(
@@ -772,8 +760,9 @@ if Code.ensure_loaded?(Mint.HTTP) do
 
           maybe_connect_error(state.telemetry_metadata, reason)
           timeout = state.retry_timeout_ms || retry_timeout(next_attempt)
-          Process.send_after(self(), :reconnect, timeout)
-          {:noreply, %{state | retry_attempt: next_attempt}}
+
+          {:next_state, :backoff, %{state | retry_attempt: next_attempt},
+           [{:state_timeout, timeout, :reconnect}]}
       end
     end
 
@@ -803,28 +792,31 @@ if Code.ensure_loaded?(Mint.HTTP) do
     # Also needed after a failed send. Mint 1.12 and later close the socket then, which
     # discards a `:tcp_closed` that was not read yet, so no message reports the closed
     # connection.
-    defp check_connection_status(state, reason) do
+    defp check_connection_status(phase, state, reason) do
       cond do
         Mint.HTTP.open?(state.conn) ->
-          check_request_stream_queue(state)
+          {:keep_state, state, queue_actions(state)}
 
         # After a GOAWAY with NO_ERROR the server still answers the streams it accepted.
         # The last one to finish takes this to the clause below.
         is_nil(reason) and map_size(state.requests) > 0 and Mint.HTTP.open?(state.conn, :read) ->
-          state |> notify_draining() |> check_request_stream_queue()
+          drain(phase, state)
 
         true ->
-          finish_all_pending_requests(state, reason || @connection_closed_error)
+          finish_all_pending_requests(state, phase, reason || @connection_closed_error)
       end
     end
 
-    # Tells the pool, once, to send new calls to another connection.
-    defp notify_draining(%{notify_drain: true, draining: false} = state) do
-      send(state.parent, {:elixir_grpc, :draining, self()})
-      %{state | draining: true}
+    defp drain(:open, state) do
+      if state.notify_drain do
+        send(state.parent, {:elixir_grpc, :draining, self()})
+      end
+
+      # Changing phase cancels the open connection's keepalive timeout.
+      {:next_state, :draining, state, keepalive_actions(state) ++ queue_actions(state)}
     end
 
-    defp notify_draining(state), do: state
+    defp drain(:draining, state), do: {:keep_state, state, queue_actions(state)}
 
     defp observe_settings(state) do
       max =

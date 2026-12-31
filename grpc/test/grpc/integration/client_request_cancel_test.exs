@@ -206,7 +206,7 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
 
         assert [{:error, %GRPC.RPCError{status: 1}}] = Task.await(reader)
         assert_receive {:DOWN, ^response, :process, _, :normal}, 1_000
-        assert %{requests: requests} = :sys.get_state(connection)
+        assert {:open, %{requests: requests}} = :sys.get_state(connection)
         assert requests == %{}
         send(handler, :finish)
         check_normal_call(channel, connection)
@@ -228,7 +228,7 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
 
   defp monitor_response(connection) do
     case :sys.get_state(connection) do
-      %{requests: requests} ->
+      {:open, %{requests: requests}} ->
         [%{stream_response_pid: pid}] = Map.values(requests)
         Process.monitor(pid)
 

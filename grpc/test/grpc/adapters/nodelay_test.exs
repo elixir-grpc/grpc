@@ -53,7 +53,7 @@ defmodule GRPC.Client.Adapters.NodelayTest do
   defp getopts(socket, :tls), do: :ssl.getopts(socket, [:nodelay])
 
   defp mint_nodelay(%{adapter_payload: %{conn_pid: pid}}, transport) do
-    %{conn: conn} = :sys.get_state(pid)
+    {:open, %{conn: conn}} = :sys.get_state(pid)
     {:ok, [nodelay: nodelay]} = getopts(Elixir.Mint.HTTP.get_socket(conn), transport)
     nodelay
   end

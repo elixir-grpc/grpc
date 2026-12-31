@@ -126,6 +126,35 @@ defmodule GRPC.Integration.MintGoawayDrainTest do
       end
     end
 
+    test "cancelling the last accepted stream retires the draining connection" do
+      run_server(
+        DrainServer,
+        fn port ->
+          ref = make_ref()
+
+          {:ok, channel} =
+            GRPC.Stub.connect("127.0.0.1:#{port}",
+              name: ref,
+              adapter: @adapter,
+              adapter_opts: [retry: 3]
+            )
+
+          old = assert_connected(ref)
+          monitor = Process.monitor(old)
+          stream = Routeguide.RouteGuide.Stub.record_route(channel, timeout: 10_000)
+          stream = GRPC.Stub.send_request(stream, point(1))
+          assert_receive {:in_flight, _rpc}, @ceiling
+          assert assert_connected(ref) != old
+          assert {:draining, _} = :sys.get_state(old)
+          assert %{canceled: true} = GRPC.Stub.cancel(stream)
+          assert_receive {:DOWN, ^monitor, :process, ^old, :normal}, @ceiling
+          GRPC.Stub.disconnect(channel)
+        end,
+        0,
+        @server_opts
+      )
+    end
+
     test "a client-streaming call cannot send in the drain, and fails with UNAVAILABLE" do
       run_server(
         DrainServer,
@@ -211,7 +240,11 @@ defmodule GRPC.Integration.MintGoawayDrainTest do
         conn_pid = stream.channel.adapter_payload.conn_pid
 
         # The server has answered when the connection process has no open request.
-        await_until(fn -> :sys.get_state(conn_pid).requests == %{} end)
+        await_until(fn ->
+          {:open, state} = :sys.get_state(conn_pid)
+          state.requests == %{}
+        end)
+
         monitor = Process.monitor(conn_pid)
         GenServer.stop(conn_pid, :normal)
         assert_receive {:DOWN, ^monitor, :process, ^conn_pid, _}, @ceiling
@@ -366,7 +399,7 @@ defmodule GRPC.Integration.MintGoawayDrainTest do
   # There is no event for this: the pool is off, so the process sends no drain message.
   defp await_goaway(conn_pid, deadline \\ System.monotonic_time(:millisecond) + @ceiling) do
     cond do
-      not Mint.HTTP.open?(:sys.get_state(conn_pid).conn) ->
+      match?({:draining, _}, :sys.get_state(conn_pid)) ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline ->
