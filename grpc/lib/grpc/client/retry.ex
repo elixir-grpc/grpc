@@ -1,10 +1,8 @@
 defmodule GRPC.Client.Retry do
   @moduledoc false
-  # Unary retries under a service config policy, following A6 and grpc-go. The loop
-  # sits below the interceptors, which therefore see one call.
+  @behaviour :gen_statem
 
   alias GRPC.Client.Retry.Attempt
-  alias GRPC.Client.Retry.Canceller
   alias GRPC.Client.Retry.Config
   alias GRPC.Client.Retry.Config.Policy
   alias GRPC.Client.Retry.Throttle
@@ -126,106 +124,182 @@ defmodule GRPC.Client.Retry do
   def record_result(throttle, {:ok, _, _}), do: Throttle.success(throttle)
   def record_result(_throttle, _result), do: :ok
 
-  @doc """
-  Runs `attempt.(previous_attempts, admit)` until its result is final.
+  # Keep transport operations in the caller, which owns the pool lease, attempt
+  # evidence and telemetry. Only report the outcome to the state machine, so a
+  # decoded reply never needs to cross process boundaries.
+  def run(%Policy{} = policy, throttle, opts, attempt) do
+    deadline = deadline(opts[:timeout])
+    {:ok, pid} = :gen_statem.start(__MODULE__, {self(), policy, throttle, deadline}, [])
+    call = %{pid: pid, flag: :atomics.new(1, []), deadline: deadline}
 
-  `attempt` calls `admit.()` right before it sends, since getting a channel takes
-  time. It returns `{:ok, opts}` to send with, or the error that ends the call.
-  `attempt` returns the result of the call, or `:unavailable` when there is no
-  channel for one more attempt. `opts[:timeout]` bounds the whole call, waits
-  included, and each attempt gets what is left of it.
-  """
-  def run(%Policy{} = policy, throttle, canceller, opts, attempt) do
-    call = %{
-      policy: policy,
-      throttle: throttle,
-      canceller: canceller,
-      opts: opts,
-      attempt: attempt,
-      deadline: deadline(opts[:timeout])
-    }
-
-    try_attempt(call, 0, 0, nil)
-  end
-
-  # `previous` counts the attempts made, `backoffs` the retries since the last pushback.
-  defp try_attempt(call, previous, backoffs, last_result) do
-    case call.attempt.(previous, fn -> admit(call, previous) end) do
-      :unavailable ->
-        last_result
-
-      result ->
-        evidence = Attempt.take()
-
-        case decide(call, result, evidence, previous + 1, backoffs) do
-          :stop -> result
-          {:retry, delay, backoffs} -> retry(call, previous + 1, backoffs, delay, result)
-        end
+    try do
+      dispatch(call, opts, attempt, 0, nil)
+    after
+      Attempt.take()
+      :gen_statem.stop(pid)
     end
   end
 
-  defp admit(call, 0 = _previous), do: {:ok, call.opts}
+  defp dispatch(call, opts, attempt, previous, last_result) do
+    # The caller itself can be descheduled after the machine releases a retry.
+    with {:ok, _} <- admit(call, previous, opts) do
+      case attempt.(previous, fn -> admit(call, previous, opts) end, call) do
+        :unavailable ->
+          last_result
 
-  # A cancel or the deadline may have come since the wait was scheduled.
-  defp admit(call, _previous) do
-    case {cancelled?(call.canceller), remaining(call.deadline)} do
-      {true, _} -> cancelled()
-      {false, 0} -> deadline_exceeded()
-      {false, :infinity} -> {:ok, call.opts}
-      {false, remaining} -> {:ok, Keyword.put(call.opts, :timeout, remaining)}
+        result ->
+          event = {:result, outcome(result), Attempt.take()}
+
+          case :gen_statem.call(call.pid, event, :infinity) do
+            :finish -> result
+            :cancelled -> cancelled()
+            :deadline -> deadline_exceeded()
+            {:attempt, number} -> dispatch(call, opts, attempt, number, result)
+          end
+      end
     end
   end
 
-  defp cancelled?(nil), do: false
-  defp cancelled?(canceller), do: Canceller.cancelled?(canceller)
+  # Also checked immediately before sending, after acquiring a new channel.
+  defp admit(_call, 0, opts), do: {:ok, opts}
 
-  defp retry(call, previous, backoffs, delay, result) do
-    remaining = remaining(call.deadline)
+  defp admit(call, _previous, opts) do
+    case {:atomics.get(call.flag, 1), remaining(call.deadline)} do
+      {1, _} -> cancelled()
+      {0, 0} -> deadline_exceeded()
+      {0, :infinity} -> {:ok, opts}
+      {0, remaining} -> {:ok, Keyword.put(opts, :timeout, remaining)}
+    end
+  end
 
+  def track(%{pid: pid, flag: flag}, stream) do
+    stream = %{stream | cancel_flag: flag}
+    :gen_statem.cast(pid, {:track, stream})
+    stream
+  end
+
+  def cancel_fun(%{pid: pid, flag: flag}) do
+    fn ->
+      if :atomics.compare_exchange(flag, 1, 0, 1) == :ok do
+        :gen_statem.cast(pid, :cancel)
+      end
+
+      :ok
+    end
+  end
+
+  @impl true
+  def callback_mode, do: :handle_event_function
+
+  @impl true
+  def init({owner, policy, throttle, deadline}) do
+    {:ok, :attempting,
+     %{
+       monitor: Process.monitor(owner),
+       policy: policy,
+       throttle: throttle,
+       deadline: deadline,
+       attempts: 1,
+       backoffs: 0,
+       stream: nil,
+       waiter: nil
+     }}
+  end
+
+  # An attempt reports its result synchronously. Keep its caller waiting during
+  # backoff, while the machine remains free to handle cancellation and owner exit.
+  @impl true
+  def handle_event({:call, from}, {:result, status, evidence}, :attempting, data) do
+    case decide(data, status, evidence) do
+      :stop ->
+        {:next_state, :finished, %{data | stream: nil}, [{:reply, from, :finish}]}
+
+      {:retry, delay, backoffs} ->
+        data = %{data | waiter: from, stream: nil, backoffs: backoffs}
+        wake_at = min(now() + delay, data.deadline)
+        {:next_state, :backoff, data, [wake_timer(wake_at)]}
+    end
+  end
+
+  def handle_event(:state_timeout, {:wake, wake_at}, :backoff, data) do
     cond do
-      remaining != :infinity and delay >= remaining ->
-        case wait(call.canceller, remaining) do
-          :cancelled -> cancelled()
-          :ok -> deadline_exceeded()
-        end
+      remaining(data.deadline) == 0 ->
+        {:next_state, :finished, %{data | waiter: nil}, [{:reply, data.waiter, :deadline}]}
 
-      wait(call.canceller, delay) == :cancelled ->
-        cancelled()
+      remaining(wake_at) > 0 ->
+        {:keep_state_and_data, [wake_timer(wake_at)]}
 
       true ->
-        case admit(call, previous) do
-          {:ok, _opts} -> try_attempt(call, previous, backoffs, result)
-          error -> error
+        next = %{data | waiter: nil, attempts: data.attempts + 1}
+        {:next_state, :attempting, next, [{:reply, data.waiter, {:attempt, data.attempts}}]}
+    end
+  end
+
+  # A late cancel must not touch a stream that has already completed.
+  def handle_event(:cast, :cancel, :finished, _data), do: :keep_state_and_data
+
+  def handle_event(:cast, {:track, stream}, :attempting, data) do
+    {:keep_state, %{data | stream: stream}}
+  end
+
+  def handle_event(:cast, :cancel, :backoff, data) do
+    {:next_state, :cancelled, %{data | waiter: nil}, [{:reply, data.waiter, :cancelled}]}
+  end
+
+  def handle_event(:cast, :cancel, :attempting, data) do
+    if data.stream, do: data.stream.channel.adapter.cancel(data.stream)
+    {:next_state, :cancelled, %{data | stream: nil}}
+  end
+
+  # Cancellation and the caller's stream registration can arrive in either order.
+  def handle_event(:cast, {:track, stream}, :cancelled, _data) do
+    stream.channel.adapter.cancel(stream)
+    :keep_state_and_data
+  end
+
+  def handle_event({:call, from}, {:result, _, _}, :cancelled, _data) do
+    {:keep_state_and_data, [{:reply, from, :cancelled}]}
+  end
+
+  def handle_event(:info, {:DOWN, ref, :process, _, _}, _, %{monitor: ref}) do
+    {:stop, :normal}
+  end
+
+  # Split very long pushbacks at the runtime timer limit without retrying early.
+  defp wake_timer(wake_at) do
+    {:state_timeout, min(remaining(wake_at), 4_294_967_295), {:wake, wake_at}}
+  end
+
+  defp decide(data, {:ok, status}, %Attempt{headers?: false, origin: origin, trailers: trailers})
+       when origin in [:remote, :transport] do
+    case pushback(trailers) do
+      :stop_pushback ->
+        Throttle.failure(data.throttle)
+        :stop
+
+      {:ok, delay} ->
+        cond do
+          not MapSet.member?(data.policy.codes, status) -> :stop
+          Throttle.failure(data.throttle) == :throttled -> :stop
+          data.attempts >= data.policy.max_attempts -> :stop
+          delay -> {:retry, delay, 0}
+          true -> {:retry, backoff(data.policy, data.backoffs, jitter()), data.backoffs + 1}
         end
     end
   end
 
-  defp decide(call, result, evidence, attempts, backoffs) do
-    with false <- cancelled?(call.canceller),
-         {:ok, status} <- error_status(result),
-         %Attempt{headers?: false, origin: origin} when origin != :unknown <- evidence,
-         {:ok, pushback} <- pushback(evidence.trailers) do
-      cond do
-        not MapSet.member?(call.policy.codes, status) -> :stop
-        Throttle.failure(call.throttle) == :throttled -> :stop
-        attempts >= call.policy.max_attempts -> :stop
-        pushback -> {:retry, pushback, 0}
-        true -> {:retry, backoff(call.policy, backoffs, jitter()), backoffs + 1}
-      end
-    else
-      :stop_pushback ->
-        Throttle.failure(call.throttle)
-        :stop
-
-      _ ->
-        record_result(call.throttle, result)
-        :stop
-    end
+  defp decide(data, :success, _) do
+    Throttle.success(data.throttle)
+    :stop
   end
 
-  defp error_status({:error, %GRPC.RPCError{status: status}}), do: {:ok, status}
-  defp error_status({:error, %GRPC.RPCError{status: status}, _metadata}), do: {:ok, status}
-  defp error_status(_result), do: :error
+  defp decide(_, _, _), do: :stop
+
+  defp outcome({:ok, _}), do: :success
+  defp outcome({:ok, _, _}), do: :success
+  defp outcome({:error, %GRPC.RPCError{status: status}}), do: {:ok, status}
+  defp outcome({:error, %GRPC.RPCError{status: status}, _metadata}), do: {:ok, status}
+  defp outcome(_result), do: :error
 
   # The server's delay replaces the backoff. A value that is not one non-negative
   # integer means "do not retry".
@@ -258,12 +332,6 @@ defmodule GRPC.Client.Retry do
   end
 
   defp jitter, do: 1 - @jitter + 2 * @jitter * :rand.uniform()
-
-  # The longest wait the runtime accepts. A server's pushback can ask for more.
-  @max_wait 4_294_967_295
-
-  defp wait(nil, timeout), do: Process.sleep(min(timeout, @max_wait))
-  defp wait(canceller, timeout), do: Canceller.wait(canceller, min(timeout, @max_wait))
 
   defp deadline(timeout) when is_number(timeout), do: now() + max(round(timeout), 0)
   defp deadline(_), do: :infinity

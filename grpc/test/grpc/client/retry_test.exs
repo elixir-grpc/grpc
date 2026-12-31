@@ -3,7 +3,6 @@ defmodule GRPC.Client.RetryTest do
 
   alias GRPC.Client.Retry
   alias GRPC.Client.Retry.Attempt
-  alias GRPC.Client.Retry.Canceller
   alias GRPC.Client.Retry.Config
   alias GRPC.Client.Retry.Throttle
   alias GRPC.Client.ServiceConfig
@@ -118,7 +117,7 @@ defmodule GRPC.Client.RetryTest do
       Task.async(fn ->
         run(
           timeout: 250,
-          attempt: fn previous, admit ->
+          attempt: fn previous, admit, _call ->
             send(test, {:attempt, previous})
             {:ok, _opts} = admit.()
             unavailable()
@@ -141,10 +140,10 @@ defmodule GRPC.Client.RetryTest do
       run(
         timeout: 250,
         attempt: fn
-          0, _admit ->
+          0, _admit, _call ->
             unavailable()
 
-          _, admit ->
+          _, admit, _call ->
             Process.sleep(300)
             admitted = admit.()
             send(self(), {:admitted, admitted})
@@ -157,23 +156,75 @@ defmodule GRPC.Client.RetryTest do
   end
 
   test "does not send when a cancel arrives while getting a channel" do
-    canceller = Canceller.start()
-
     result =
       run(
-        canceller: canceller,
         attempt: fn
-          0, _admit ->
+          0, _admit, _call ->
             unavailable()
 
-          _, admit ->
-            Canceller.cancel_fun(canceller).()
+          _, admit, call ->
+            Retry.cancel_fun(call).()
             admit.()
         end
       )
 
-    Canceller.stop(canceller)
     assert {:error, %GRPC.RPCError{status: 1}} = result
+  end
+
+  defmodule CancelAdapter do
+    def cancel(stream), do: send(stream.owner, :stream_cancelled)
+  end
+
+  test "a cancellation racing ahead of stream registration reaches that stream once" do
+    result =
+      run(
+        attempt: fn 0, _, call ->
+          cancel = Retry.cancel_fun(call)
+          cancel.()
+          cancel.()
+
+          Retry.track(call, %{channel: %{adapter: CancelAdapter}, owner: self(), cancel_flag: nil})
+
+          unavailable()
+        end
+      )
+
+    assert {:error, %GRPC.RPCError{status: 1}} = result
+    assert_received :stream_cancelled
+    refute_received :stream_cancelled
+  end
+
+  test "owner exit stops the machine during backoff" do
+    {:ok, config} = Config.parse(config([entry(%{}, %{"initialBackoff" => "30s"})]))
+    owner = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(owner, :kill) end)
+    policy = Config.policy(config, "s", "m")
+    {:ok, pid} = :gen_statem.start(Retry, {owner, policy, nil, :infinity}, [])
+    ref = Process.monitor(pid)
+    evidence = %Attempt{headers?: false, origin: :remote}
+    request = :gen_statem.send_request(pid, {:result, {:ok, 14}, evidence})
+
+    assert {:backoff, %{stream: nil}} = :sys.get_state(pid)
+    Process.exit(owner, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+    assert {:error, {:normal, ^pid}} = :gen_statem.receive_response(request, 1_000)
+  end
+
+  test "an exception stops the machine and clears the caller's evidence" do
+    assert_raise RuntimeError, "send failed", fn ->
+      run(
+        attempt: fn 0, _, call ->
+          send(self(), {:machine, call.pid})
+          Attempt.arm()
+          Attempt.failed(:remote)
+          raise "send failed"
+        end
+      )
+    end
+
+    assert_received {:machine, pid}
+    refute Process.alive?(pid)
+    assert %Attempt{origin: :unknown} = Attempt.take()
   end
 
   defp run(opts) do
@@ -183,7 +234,7 @@ defmodule GRPC.Client.RetryTest do
     policy = Config.policy(parsed, "s", "m")
     timeout = Keyword.get(opts, :timeout, 1_000)
 
-    Retry.run(policy, nil, opts[:canceller], [timeout: timeout], opts[:attempt])
+    Retry.run(policy, nil, [timeout: timeout], opts[:attempt])
   end
 
   defp unavailable do

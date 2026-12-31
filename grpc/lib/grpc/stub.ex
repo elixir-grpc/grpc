@@ -186,7 +186,6 @@ defmodule GRPC.Stub do
   alias GRPC.Channel
   alias GRPC.Client.Connection
   alias GRPC.Client.Retry
-  alias GRPC.Client.Retry.Canceller
 
   @default_timeout 10_000
 
@@ -1001,29 +1000,16 @@ defmodule GRPC.Stub do
   end
 
   defp retried_request(stream, message, opts, callback, {policy, throttle}) do
-    canceller =
-      if callback do
-        Canceller.start()
-      end
-
     stream = GRPC.Client.Stream.put_payload(stream, :track_attempt?, true)
 
-    try do
-      Retry.run(policy, throttle, canceller, opts, fn
-        0, admit ->
-          {:ok, opts} = admit.()
-          send_and_recv(stream, message, opts, &watch_cancel(&1, canceller, callback))
+    Retry.run(policy, throttle, opts, fn
+      0, admit, call ->
+        {:ok, opts} = admit.()
+        send_and_recv(stream, message, opts, &watch_cancel(&1, callback && call, callback))
 
-        previous, admit ->
-          send_again(stream, message, opts, {canceller, previous, admit})
-      end)
-    after
-      Retry.Attempt.take()
-
-      if canceller do
-        Canceller.stop(canceller)
-      end
-    end
+      previous, admit, call ->
+        send_again(stream, message, opts, {callback && call, previous, admit})
+    end)
   end
 
   defp send_and_recv(stream, message, opts, on_sent) do
@@ -1042,7 +1028,7 @@ defmodule GRPC.Stub do
 
   # Each retry picks a connection anew. Only the transport of the pick is taken, so
   # that changes interceptors made to the channel stay.
-  defp send_again(stream, message, opts, {canceller, previous, admit}) do
+  defp send_again(stream, message, opts, {call, previous, admit}) do
     origin = stream.payload.__origin_channel__
 
     case acquire_channel(origin, opts) do
@@ -1063,7 +1049,7 @@ defmodule GRPC.Stub do
 
         try do
           with {:ok, opts} <- admit.() do
-            send_and_recv(stream, message, opts, &watch_cancel(&1, canceller, nil))
+            send_and_recv(stream, message, opts, &watch_cancel(&1, call, nil))
           end
         after
           release_stream_lease(stream)
@@ -1074,14 +1060,13 @@ defmodule GRPC.Stub do
     end
   end
 
-  defp watch_cancel(stream, nil = _canceller, _callback), do: stream
+  defp watch_cancel(stream, nil, _callback), do: stream
 
-  defp watch_cancel(stream, canceller, callback) do
-    stream = %{stream | cancel_flag: canceller.flag}
-    Canceller.track(canceller, stream)
+  defp watch_cancel(stream, call, callback) do
+    stream = Retry.track(call, stream)
 
     if callback do
-      cancel = Canceller.cancel_fun(canceller)
+      cancel = Retry.cancel_fun(call)
 
       try do
         callback.(cancel)
