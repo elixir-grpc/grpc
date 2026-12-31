@@ -70,7 +70,7 @@ defmodule GRPC.Client.Adapters.MintTest do
       channel = build(:channel, adapter: Mint, port: port, host: "localhost")
 
       assert {:ok, result} = Mint.connect(channel, [])
-      state = :sys.get_state(result.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(result.adapter_payload.conn_pid)
 
       # Mint mirrors advertised client_settings onto conn at connect time.
       assert state.connect_opts[:client_settings] == [
@@ -93,7 +93,7 @@ defmodule GRPC.Client.Adapters.MintTest do
                  ]
                )
 
-      state = :sys.get_state(result.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(result.adapter_payload.conn_pid)
 
       assert state.connect_opts[:client_settings] == [
                initial_window_size: 50_000,
@@ -113,7 +113,7 @@ defmodule GRPC.Client.Adapters.MintTest do
     test "is disabled by default", %{channel: channel} do
       assert {:ok, result} = Mint.connect(channel, [])
 
-      assert %{keepalive: nil, keepalive_tolerance: nil} =
+      assert {:open, %{keepalive: nil, keepalive_tolerance: nil}} =
                :sys.get_state(result.adapter_payload.conn_pid)
     end
 
@@ -127,7 +127,7 @@ defmodule GRPC.Client.Adapters.MintTest do
                  keepalive_tolerance: keepalive_tolerance
                )
 
-      assert %{keepalive: ^keepalive, keepalive_tolerance: ^keepalive_tolerance} =
+      assert {:open, %{keepalive: ^keepalive, keepalive_tolerance: ^keepalive_tolerance}} =
                :sys.get_state(result.adapter_payload.conn_pid)
     end
   end
@@ -802,7 +802,7 @@ defmodule GRPC.Client.Adapters.MintTest do
       channel = build(:channel, adapter: Mint, port: port, host: "localhost")
 
       {:ok, connected} = Mint.connect(channel, retry: 5)
-      state = :sys.get_state(connected.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(connected.adapter_payload.conn_pid)
 
       assert state.retry == 5
       assert state.retry_attempt == 0
@@ -815,7 +815,7 @@ defmodule GRPC.Client.Adapters.MintTest do
       channel = build(:channel, adapter: Mint, port: port, host: "localhost")
 
       {:ok, connected} = Mint.connect(channel, [])
-      state = :sys.get_state(connected.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(connected.adapter_payload.conn_pid)
 
       assert state.retry == 0
     end
@@ -824,7 +824,7 @@ defmodule GRPC.Client.Adapters.MintTest do
       channel = build(:channel, adapter: Mint, port: port, host: "localhost")
 
       {:ok, connected} = Mint.connect(channel, retry: :infinity)
-      state = :sys.get_state(connected.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(connected.adapter_payload.conn_pid)
 
       assert state.retry == :infinity
     end
@@ -923,7 +923,7 @@ defmodule GRPC.Client.Adapters.MintTest do
         )
 
       {:ok, connected} = Mint.connect(channel, [])
-      state = :sys.get_state(connected.adapter_payload.conn_pid)
+      {:open, state} = :sys.get_state(connected.adapter_payload.conn_pid)
 
       assert state.host == "127.0.0.1"
       assert state.connect_opts[:hostname] == "my-service.local"

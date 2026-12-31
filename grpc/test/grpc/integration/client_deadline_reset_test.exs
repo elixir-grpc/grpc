@@ -76,7 +76,8 @@ defmodule GRPC.Integration.ClientDeadlineResetTest do
 
     assert_receive {:request_ready, server}, 1_000
     conn_pid = connection_pid(channel)
-    assert map_size(:sys.get_state(conn_pid).requests) == 1
+    {:open, state} = :sys.get_state(conn_pid)
+    assert map_size(state.requests) == 1
     true = :erlang.suspend_process(caller.pid)
 
     try do
@@ -140,7 +141,9 @@ defmodule GRPC.Integration.ClientDeadlineResetTest do
   end
 
   defp await_request_removed(conn_pid, deadline) do
-    if map_size(:sys.get_state(conn_pid).requests) == 0 do
+    {:open, state} = :sys.get_state(conn_pid)
+
+    if map_size(state.requests) == 0 do
       assert System.monotonic_time(:millisecond) < deadline
     else
       assert System.monotonic_time(:millisecond) < deadline

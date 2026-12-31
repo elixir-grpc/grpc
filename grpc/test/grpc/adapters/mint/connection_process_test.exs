@@ -70,12 +70,12 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
     test "close the connection when disconnect", %{port: port} do
       {:ok, pid} = ConnectionProcess.start_link(:http, "localhost", port, [])
-      state = :sys.get_state(pid)
+      {:open, state} = :sys.get_state(pid)
 
       tag = make_ref()
 
       assert {:stop, :normal, new_state} =
-               ConnectionProcess.handle_call(:disconnect, {self(), tag}, state)
+               ConnectionProcess.handle_event({:call, {self(), tag}}, :disconnect, :open, state)
 
       assert_received {^tag, :ok}
       refute Mint.HTTP.open?(new_state.conn)
@@ -155,7 +155,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_call/2 - request - :stream" do
+  describe "request - :stream" do
     setup :valid_connection
 
     test "start stream request and put empty state for ref", %{
@@ -163,9 +163,11 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state: state
     } do
       request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
-      response = ConnectionProcess.handle_call(request, nil, state)
+      response = ConnectionProcess.handle_event({:call, nil}, request, :open, state)
 
-      assert {:reply, {:ok, %{request_ref: request_ref}}, new_state} = response
+      assert {:keep_state, new_state, [{:reply, _, {:ok, %{request_ref: request_ref}}}]} =
+               response
+
       assert is_reference(request_ref)
 
       req_state = new_state.requests[request_ref]
@@ -183,9 +185,11 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     } do
       {:ok, conn} = Mint.HTTP.close(state.conn)
       request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
-      response = ConnectionProcess.handle_call(request, nil, %{state | conn: conn})
 
-      assert {:reply, {:error, error}, new_state} = response
+      response =
+        ConnectionProcess.handle_event({:call, nil}, request, :backoff, %{state | conn: conn})
+
+      assert {:keep_state, new_state, [{:reply, _, {:error, error}}]} = response
       assert state.conn != new_state.conn
 
       assert %GRPC.RPCError{
@@ -202,9 +206,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
       request = {:request, method, path, headers, :stream, {self(), GRPC.Codec.Proto}}
-      response = ConnectionProcess.handle_call(request, nil, state)
+      response = ConnectionProcess.handle_event({:call, nil}, request, :open, state)
 
-      assert {:reply, {:error, error}, new_state, {:continue, :check_connection_status}} =
+      assert {:keep_state, new_state,
+              [{:reply, _, {:error, error}}, {:next_event, :internal, :check_connection_status}]} =
                response
 
       refute Mint.HTTP.open?(new_state.conn)
@@ -212,7 +217,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_call/2 - request - payload" do
+  describe "request - payload" do
     setup :valid_connection
 
     test "start stream request, enqueue payload to be process and continue", %{
@@ -221,10 +226,13 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     } do
       body = <<1, 2, 3>>
       request = {:request, method, path, headers, body, {self(), GRPC.Codec.Proto}}
-      response = ConnectionProcess.handle_call(request, nil, state)
+      response = ConnectionProcess.handle_event({:call, nil}, request, :open, state)
 
-      assert {:reply, {:ok, %{request_ref: request_ref}}, new_state,
-              {:continue, :process_request_stream_queue}} = response
+      assert {:keep_state, new_state,
+              [
+                {:reply, _, {:ok, %{request_ref: request_ref}}},
+                {:next_event, :internal, :process_request_stream_queue}
+              ]} = response
 
       assert is_reference(request_ref)
 
@@ -245,9 +253,11 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       {:ok, conn} = Mint.HTTP.close(state.conn)
       body = <<1, 2, 3>>
       request = {:request, method, path, headers, body, {self(), GRPC.Codec.Proto}}
-      response = ConnectionProcess.handle_call(request, nil, %{state | conn: conn})
 
-      assert {:reply, {:error, error}, new_state} = response
+      response =
+        ConnectionProcess.handle_event({:call, nil}, request, :backoff, %{state | conn: conn})
+
+      assert {:keep_state, new_state, [{:reply, _, {:error, error}}]} = response
       assert state.conn != new_state.conn
 
       assert %GRPC.RPCError{
@@ -266,16 +276,17 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Simulates the server closing the connection before we update the state
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      response = ConnectionProcess.handle_call(request, nil, state)
+      response = ConnectionProcess.handle_event({:call, nil}, request, :open, state)
 
-      assert {:reply, {:error, error}, _new_state, {:continue, :check_connection_status}} =
+      assert {:keep_state, _new_state,
+              [{:reply, _, {:error, error}}, {:next_event, :internal, :check_connection_status}]} =
                response
 
       assert %Mint.TransportError{reason: :closed} == error
     end
   end
 
-  describe "handle_call/2 - stream_body" do
+  describe "stream_body" do
     setup :quiet_connection
     setup :valid_stream_request
 
@@ -283,8 +294,15 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       request_ref: request_ref,
       state: state
     } do
-      response = ConnectionProcess.handle_call({:stream_body, request_ref, :eof}, nil, state)
-      assert {:reply, :ok, new_state} = response
+      response =
+        ConnectionProcess.handle_event(
+          {:call, nil},
+          {:stream_body, request_ref, :eof},
+          :open,
+          state
+        )
+
+      assert {:keep_state, new_state, [{:reply, _, :ok}]} = response
       assert new_state.conn != state.conn
     end
 
@@ -292,9 +310,16 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Simulates the server closing the connection before we update the state
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      response = ConnectionProcess.handle_call({:stream_body, request_ref, :eof}, nil, state)
+      response =
+        ConnectionProcess.handle_event(
+          {:call, nil},
+          {:stream_body, request_ref, :eof},
+          :open,
+          state
+        )
 
-      assert {:reply, {:error, error}, _new_state, {:continue, :check_connection_status}} =
+      assert {:keep_state, _new_state,
+              [{:reply, _, {:error, error}}, {:next_event, :internal, :check_connection_status}]} =
                response
 
       assert %Mint.TransportError{__exception__: true, reason: :closed} == error
@@ -302,15 +327,22 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
     test "continue to process payload stream", %{request_ref: request_ref, state: state} do
       response =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<1, 2, 3>>}, self(), state)
+        ConnectionProcess.handle_event(
+          {:call, self()},
+          {:stream_body, request_ref, <<1, 2, 3>>},
+          :open,
+          state
+        )
 
-      assert {:noreply, new_state, {:continue, :process_request_stream_queue}} = response
+      assert {:keep_state, new_state, [{:next_event, :internal, :process_request_stream_queue}]} =
+               response
+
       assert {[{request_ref, <<1, 2, 3>>, self()}], []} == new_state.request_stream_queue
       assert new_state.conn == state.conn
     end
   end
 
-  describe "handle_call/2 - cancel_request" do
+  describe "cancel_request" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -323,8 +355,13 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       content_type = [{"content-type", "application/grpc"}]
       :ok = StreamResponseProcess.consume(response_pid, :headers, content_type)
 
-      assert {:reply, :ok, _state} =
-               ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state)
+      assert {:keep_state, _state, [{:reply, _, :ok}]} =
+               ConnectionProcess.handle_event(
+                 {:call, nil},
+                 {:cancel_request, request_ref},
+                 :open,
+                 state
+               )
 
       replies =
         response_pid |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
@@ -337,8 +374,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       stream_response_pid: pid,
       state: state
     } do
-      assert {:reply, :ok, state} =
-               ConnectionProcess.handle_call({:cancel_request, ref}, nil, state)
+      assert {:keep_state, state, [{:reply, _, :ok}]} =
+               ConnectionProcess.handle_event({:call, nil}, {:cancel_request, ref}, :open, state)
 
       assert state.requests == %{}
 
@@ -357,8 +394,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       Process.exit(response_pid, :kill)
       assert_receive {:DOWN, ^monitor, :process, ^response_pid, :killed}
 
-      response = ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state)
-      assert {:reply, :ok, new_state} = response
+      response =
+        ConnectionProcess.handle_event({:call, nil}, {:cancel_request, request_ref}, :open, state)
+
+      assert {:keep_state, new_state, [{:reply, _, :ok}]} = response
       assert %{} == new_state.requests
     end
 
@@ -368,9 +407,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert %{} == state_without_ref.requests
 
       response =
-        ConnectionProcess.handle_call({:cancel_request, request_ref}, nil, state_without_ref)
+        ConnectionProcess.handle_event(
+          {:call, nil},
+          {:cancel_request, request_ref},
+          :open,
+          state_without_ref
+        )
 
-      assert {:reply, _reply, new_state} = response
+      assert {:keep_state, new_state, [{:reply, _, _reply}]} = response
       assert %{} == new_state.requests
     end
   end
@@ -393,17 +437,22 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
         state = %{state | conn: %{state.conn | transport: FailedTransport}}
         body = :binary.copy(<<1>>, unquote(size))
 
-        {:noreply, state, _} =
-          ConnectionProcess.handle_call({:stream_body, ref, body}, nil, state)
+        {:keep_state, state, _} =
+          ConnectionProcess.handle_event({:call, nil}, {:stream_body, ref, body}, :open, state)
 
-        assert {:noreply, state, {:continue, :check_connection_status}} =
-                 ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+        assert {:keep_state, state, [{:next_event, :internal, :check_connection_status}]} =
+                 ConnectionProcess.handle_event(
+                   :internal,
+                   :process_request_stream_queue,
+                   :open,
+                   state
+                 )
 
         refute Mint.HTTP.open?(state.conn)
         assert state.requests == %{}
 
         assert {:stop, :normal, _} =
-                 ConnectionProcess.handle_continue(:check_connection_status, state)
+                 ConnectionProcess.handle_event(:internal, :check_connection_status, :open, state)
 
         assert [error: %Mint.TransportError{reason: :eio}] =
                  pid |> StreamResponseProcess.build_stream(true, 1_000) |> Enum.to_list()
@@ -411,7 +460,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_continue/2 - :process_stream_queue" do
+  describe ":process_stream_queue" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -424,10 +473,20 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state = %{state | conn: %{state.conn | send_window_size: 0}}
       # enqueue the payload onto the request queue
       {_, state, _} =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<1, 2, 3>>}, self(), state)
+        ConnectionProcess.handle_event(
+          {:call, self()},
+          {:stream_body, request_ref, <<1, 2, 3>>},
+          :open,
+          state
+        )
 
-      assert {:noreply, new_state} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, new_state} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       assert new_state == state
     end
@@ -439,13 +498,28 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # enqueue the payload onto the request queue. Add to items to the queue,
       # this way we can check is the rest is of the payload goes to the first position to the queue
       {_, state, _} =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<1, 2, 3>>}, self(), state)
+        ConnectionProcess.handle_event(
+          {:call, self()},
+          {:stream_body, request_ref, <<1, 2, 3>>},
+          :open,
+          state
+        )
 
       {_, state, _} =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<4, 5, 6>>}, self(), state)
+        ConnectionProcess.handle_event(
+          {:call, self()},
+          {:stream_body, request_ref, <<4, 5, 6>>},
+          :open,
+          state
+        )
 
-      assert {:noreply, new_state} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, new_state} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       # mint update window_size for us.
       # This is how we check if the body was streamed
@@ -463,14 +537,20 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "(window_size >= body_size) stream bod, send end_stream message and reply caller process (when process ref is present)",
          %{request_ref: request_ref, state: state} do
       {_, state, _} =
-        ConnectionProcess.handle_call(
+        ConnectionProcess.handle_event(
+          {:call, {self(), :tag}},
           {:stream_body, request_ref, <<1, 2, 3>>},
-          {self(), :tag},
+          :open,
           state
         )
 
-      assert {:noreply, _new_state} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, _new_state, []} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       assert_receive {:tag, :ok}, 500
     end
@@ -478,10 +558,20 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "(window_size >= body_size) stream body, send end_stream message and don't reply caller process (when precess ref is nil)",
          %{request_ref: request_ref, state: state} do
       {_, state, _} =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<1, 2, 3>>}, nil, state)
+        ConnectionProcess.handle_event(
+          {:call, nil},
+          {:stream_body, request_ref, <<1, 2, 3>>},
+          :open,
+          state
+        )
 
-      assert {:noreply, _new_state} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, _new_state, []} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       refute_received {:tag, :ok}
     end
@@ -489,21 +579,28 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "(window_size >= body_size) stream body, send end_stream message and check request_queue when queue is not empty",
          %{request_ref: request_ref, state: state} do
       {_, state, _} =
-        ConnectionProcess.handle_call(
+        ConnectionProcess.handle_event(
+          {:call, {self(), :tag}},
           {:stream_body, request_ref, <<1, 2, 3>>},
-          {self(), :tag},
+          :open,
           state
         )
 
       {_, state, _} =
-        ConnectionProcess.handle_call(
+        ConnectionProcess.handle_event(
+          {:call, {self(), :tag}},
           {:stream_body, request_ref, <<4, 5, 6>>},
-          {self(), :tag},
+          :open,
           state
         )
 
-      assert {:noreply, _new_state, {:continue, :process_request_stream_queue}} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, _new_state, [{:next_event, :internal, :process_request_stream_queue}]} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       assert_receive {:tag, :ok}, 500
     end
@@ -514,14 +611,20 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
       {_, state, _} =
-        ConnectionProcess.handle_call(
+        ConnectionProcess.handle_event(
+          {:call, {self(), :tag}},
           {:stream_body, request_ref, <<1, 2, 3>>},
-          {self(), :tag},
+          :open,
           state
         )
 
-      assert {:noreply, _new_state, {:continue, :check_connection_status}} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, _new_state, [{:next_event, :internal, :check_connection_status}]} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       assert_receive {:tag, {:error, %Mint.TransportError{reason: :closed, __exception__: true}}},
                      500
@@ -530,13 +633,23 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "send error message to stream response process when caller process ref is empty",
          %{request_ref: request_ref, state: state, stream_response_pid: response_pid} do
       {_, state, _} =
-        ConnectionProcess.handle_call({:stream_body, request_ref, <<1>>}, nil, state)
+        ConnectionProcess.handle_event(
+          {:call, nil},
+          {:stream_body, request_ref, <<1>>},
+          :open,
+          state
+        )
 
       # Close connection to simulate an error (like the server closing the connection before we update state)
       {:ok, _conn} = Mint.HTTP.close(state.conn)
 
-      assert {:noreply, new_state, {:continue, :check_connection_status}} =
-               ConnectionProcess.handle_continue(:process_request_stream_queue, state)
+      assert {:keep_state, new_state, [{:next_event, :internal, :check_connection_status}]} =
+               ConnectionProcess.handle_event(
+                 :internal,
+                 :process_request_stream_queue,
+                 :open,
+                 state
+               )
 
       assert new_state.requests == %{}
 
@@ -555,9 +668,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     setup %{process_pid: pid} do
       # A socket closed by its owner sends no `:tcp_closed`, so only the failed
       # send can report it.
-      :sys.replace_state(pid, fn state ->
+      :sys.replace_state(pid, fn {:open, state} ->
         :ok = :gen_tcp.close(state.conn.socket)
-        state
+        {:open, state}
       end)
 
       :ok
@@ -617,7 +730,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - connection_closed - no requests" do
+  describe "connection_closed - no requests" do
     setup :valid_connection
     setup :attach_reconnect_telemetry
 
@@ -628,7 +741,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # this is a mocked message to inform the connection is closed
       tcp_message = {:tcp_closed, socket}
 
-      assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:stop, :normal, new_state} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, pid}, 500
       assert pid == self()
@@ -640,7 +755,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       socket = state.conn.socket
       tcp_message = {:tcp_closed, socket}
 
-      assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:stop, :normal, new_state} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state == :closed
       assert new_state.retry == 0
       assert_receive {:elixir_grpc, :connection_down, _pid}, 500
@@ -648,7 +765,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - connection_closed - with retry" do
+  describe "connection_closed - with retry" do
     setup :valid_connection_with_retry
     setup :attach_reconnect_telemetry
 
@@ -658,30 +775,49 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       socket = state.conn.socket
       tcp_message = {:tcp_closed, socket}
 
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:next_state, :open, new_state, []} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state != :closed
       assert new_state.retry_attempt == 0
       refute_received {:elixir_grpc, :connection_down, _pid}
     end
   end
 
-  describe "handle_info - GOAWAY on an idle connection - with retry" do
+  describe "GOAWAY on an idle connection - with retry" do
     setup :valid_connection_with_retry
 
     test "closes the socket of the connection it replaces", %{process_pid: pid} do
       wait_until_open(pid)
-      old_socket = :sys.get_state(pid).conn.socket
+      {:open, %{conn: %{socket: old_socket}}} = :sys.get_state(pid)
 
       goaway_frame = <<8::24, 0x07, 0, 0::32, 0::32, 0::32>>
       send(pid, {:tcp, old_socket, goaway_frame})
 
-      new_state = :sys.get_state(pid)
+      {:open, new_state} = :sys.get_state(pid)
       assert new_state.conn.socket != old_socket
       assert Port.info(old_socket) == nil
     end
   end
 
-  describe "handle_info - duplicate connection close notifications" do
+  @tag :capture_log
+  test "backoff rejects calls and still retries after late socket messages" do
+    %{process_pid: pid, listener: listener, state: state} = quiet_connection(%{}, retry: 2)
+    monitor = Process.monitor(pid)
+    :ok = :gen_tcp.close(listener)
+
+    :sys.replace_state(pid, fn {:open, data} -> {:open, %{data | retry_timeout_ms: 250}} end)
+    closed = {:tcp_closed, state.conn.socket}
+    send(pid, closed)
+    assert {:backoff, %{retry_attempt: 1}} = :sys.get_state(pid)
+    send(pid, closed)
+    assert {:error, %GRPC.RPCError{status: 14}} = ConnectionProcess.cancel(pid, make_ref(), 1_000)
+    assert {:backoff, %{retry_attempt: 1}} = :sys.get_state(pid)
+    assert_receive {:elixir_grpc, :connection_down, ^pid}, 2_000
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+  end
+
+  describe "duplicate connection close notifications" do
     @describetag private_endpoint: ReconnectUnavailableEndpoint
     setup :start_private_endpoint
     setup :valid_connection_with_retry
@@ -690,7 +826,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       process_pid: pid
     } do
       wait_until_open(pid)
-      state = :sys.get_state(pid)
+      {:open, state} = :sys.get_state(pid)
       :ok = GRPC.Server.stop_endpoint(ReconnectUnavailableEndpoint)
 
       goaway_frame = <<8::24, 0x07, 0, 0::32, 0::32, 0::32>>
@@ -698,19 +834,19 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       closed = {:tcp_closed, state.conn.socket}
       unavailable_state = %{state | retry_timeout_ms: 60_000}
 
-      assert {:noreply, retrying_state} =
-               ConnectionProcess.handle_info(goaway, unavailable_state)
+      assert {:next_state, :backoff, retrying_state, [{:state_timeout, 60_000, :reconnect}]} =
+               ConnectionProcess.handle_event(:info, goaway, :open, unavailable_state)
 
       assert retrying_state.retry_attempt == 1
 
-      assert {:noreply, still_retrying_state} =
-               ConnectionProcess.handle_info(closed, retrying_state)
+      assert {:keep_state, still_retrying_state} =
+               ConnectionProcess.handle_event(:info, closed, :backoff, retrying_state)
 
       assert still_retrying_state.retry_attempt == 1
     end
   end
 
-  describe "handle_info - connection_closed - with retry - exhausted" do
+  describe "connection_closed - with retry - exhausted" do
     @describetag private_endpoint: ReconnectExhaustedEndpoint
     setup :start_private_endpoint
     setup :valid_connection_with_retry
@@ -728,7 +864,10 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       :ok = GRPC.Server.stop_endpoint(ReconnectExhaustedEndpoint)
 
       exhausted_state = %{state | retry: 1, retry_attempt: 1}
-      result = ConnectionProcess.handle_info(:reconnect, exhausted_state)
+
+      result =
+        ConnectionProcess.handle_event(:state_timeout, :reconnect, :backoff, exhausted_state)
+
       assert {:stop, :normal, _} = result
       assert_receive {:elixir_grpc, :connection_down, _pid}, 500
 
@@ -741,14 +880,16 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - connection_closed - retry: :infinity" do
+  describe "connection_closed - retry: :infinity" do
     setup :valid_connection_with_infinite_retry
     setup :attach_reconnect_telemetry
 
     test "reconnects when the connection drops", %{state: state} do
       tcp_message = {:tcp_closed, state.conn.socket}
 
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:next_state, :open, new_state, []} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert Mint.HTTP.open?(new_state.conn)
       assert new_state.retry_attempt == 0
 
@@ -757,7 +898,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - connection_closed - with request" do
+  describe "connection_closed - with request" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -772,7 +913,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # this is a mocked message to inform the connection is closed
       tcp_message = {:tcp_closed, socket}
 
-      assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:stop, :normal, new_state} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, pid}, 500
       {response_status, response_state} = :sys.get_state(response_pid)
@@ -812,7 +955,12 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       state = %{state | request_stream_queue: queue}
 
       assert {:stop, :normal, closed} =
-               ConnectionProcess.handle_info({:tcp_closed, state.conn.socket}, state)
+               ConnectionProcess.handle_event(
+                 :info,
+                 {:tcp_closed, state.conn.socket},
+                 :open,
+                 state
+               )
 
       assert closed.requests == %{}
       assert :queue.is_empty(closed.request_stream_queue)
@@ -836,15 +984,18 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       tcp_message = {:tcp_closed, socket}
 
       response =
-        ConnectionProcess.handle_call(
+        ConnectionProcess.handle_event(
+          {:call, {self(), :tag}},
           {:stream_body, request_ref, <<1, 2, 3>>},
-          {self(), :tag},
+          :open,
           state
         )
 
-      {:noreply, state, {:continue, :process_request_stream_queue}} = response
+      {:keep_state, state, [{:next_event, :internal, :process_request_stream_queue}]} = response
 
-      assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:stop, :normal, new_state} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, pid}, 500
       {response_status, response_state} = :sys.get_state(response_pid)
@@ -861,7 +1012,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - connection_closed - with dead stream response process" do
+  describe "connection_closed - with dead stream response process" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -879,13 +1030,15 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       socket = state.conn.socket
       tcp_message = {:tcp_closed, socket}
 
-      assert {:stop, :normal, new_state} = ConnectionProcess.handle_info(tcp_message, state)
+      assert {:stop, :normal, new_state} =
+               ConnectionProcess.handle_event(:info, tcp_message, :open, state)
+
       assert new_state.conn.state == :closed
       assert_receive {:elixir_grpc, :connection_down, _pid}, 500
     end
   end
 
-  describe "handle_info - response frames for a dead stream response process" do
+  describe "response frames for a dead stream response process" do
     setup :valid_connection
 
     setup do
@@ -1015,9 +1168,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # A body write still waiting for flow control when the process exits.
       from = {self(), make_ref()}
 
-      :sys.replace_state(pid, fn state ->
+      :sys.replace_state(pid, fn {:open, state} ->
         queue = :queue.in({dead_ref, <<1, 2, 3>>, from}, state.request_stream_queue)
-        ConnectionProcess.State.update_request_stream_queue(state, queue)
+        {:open, ConnectionProcess.State.update_request_stream_queue(state, queue)}
       end)
 
       Process.exit(dead_pid, :kill)
@@ -1028,7 +1181,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
 
       # The callback that sent the event has returned by the time the system
       # message below is handled, so this state is the final one.
-      state = :sys.get_state(pid)
+      {:open, state} = :sys.get_state(pid)
       refute Map.has_key?(state.requests, dead_ref)
       refute Enum.any?(:queue.to_list(state.request_stream_queue), &match?({^dead_ref, _, _}, &1))
 
@@ -1039,7 +1192,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert [{:ok, %Routeguide.Feature{name: "1,2"}}] = Enum.to_list(stream)
       assert Process.alive?(pid)
       assert_process_exits(live_pid)
-      assert %{} == :sys.get_state(pid).requests
+      {:open, state} = :sys.get_state(pid)
+      assert state.requests == %{}
     end
 
     @tag :capture_log
@@ -1082,12 +1236,13 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       assert [{:ok, %Routeguide.Feature{name: "1,2"}}] = Enum.to_list(stream)
       assert Process.alive?(pid)
       assert_process_exits(live_pid)
-      assert %{} == :sys.get_state(pid).requests
-      assert :queue.is_empty(:sys.get_state(pid).request_stream_queue)
+      {:open, state} = :sys.get_state(pid)
+      assert state.requests == %{}
+      assert :queue.is_empty(state.request_stream_queue)
     end
   end
 
-  describe "handle_info - incoming stream errors" do
+  describe "incoming stream errors" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -1105,7 +1260,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       rst_stream_frame = <<4::24, 0x03, 0, stream_id::32, 0x07::32>>
       message = {:tcp, state.conn.socket, rst_stream_frame}
 
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(message, state)
+      assert {:keep_state, new_state, []} =
+               ConnectionProcess.handle_event(:info, message, :open, state)
 
       # the request is dropped, the connection process and connection survive
       assert %{} == new_state.requests
@@ -1124,7 +1280,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - dead stream response process with a queued body write" do
+  describe "dead stream response process with a queued body write" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
@@ -1154,7 +1310,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       data_frame = <<3::24, 0x00, 0, stream_id::32, 1, 2, 3>>
       message = {:tcp, state.conn.socket, data_frame}
 
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(message, state)
+      assert {:keep_state, new_state, []} =
+               ConnectionProcess.handle_event(:info, message, :open, state)
 
       # the queued write and the request are dropped, the connection survives
       assert :queue.is_empty(new_state.request_stream_queue)
@@ -1169,14 +1326,14 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - non-200 responses" do
+  describe "non-200 responses" do
     setup :quiet_connection
     setup :valid_stream_request
     setup :valid_stream_response
 
     test "reports the HTTP status to the stream response process",
          %{stream_response_pid: response_pid, state: state} do
-      assert {:noreply, _state} = receive_bad_gateway(state)
+      assert {:keep_state, _state, []} = receive_bad_gateway(state)
       {_response_status, response_state} = :sys.get_state(response_pid)
 
       assert [
@@ -1187,7 +1344,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     test "cancels the failed stream before the body arrives and keeps the connection open",
          %{stream_response_pid: response_pid, state: state} do
       assert Mint.HTTP.open_request_count(state.conn) == 1
-      assert {:noreply, new_state} = receive_bad_gateway(state)
+      assert {:keep_state, new_state, []} = receive_bad_gateway(state)
 
       assert Mint.HTTP.open_request_count(new_state.conn) == 0
       assert new_state.requests == %{}
@@ -1199,7 +1356,13 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       # Send :status 502 without END_STREAM so the request stays open unless cancelled.
       stream_id = state.conn.next_stream_id - 2
       headers_frame = <<5::24, 0x01, 0x04, stream_id::32, 0x08, 0x03, "502">>
-      ConnectionProcess.handle_info({:tcp, state.conn.socket, headers_frame}, state)
+
+      ConnectionProcess.handle_event(
+        :info,
+        {:tcp, state.conn.socket, headers_frame},
+        :open,
+        state
+      )
     end
   end
 
@@ -1211,7 +1374,28 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
         valid_connection(%{port: port}, keepalive: 20, keepalive_tolerance: 10)
 
       Process.sleep(500)
-      assert Mint.HTTP.open?(:sys.get_state(pid).conn)
+      {:open, state} = :sys.get_state(pid)
+      assert Mint.HTTP.open?(state.conn)
+    end
+
+    @tag :capture_log
+    test "still detects an unresponsive peer while draining", ctx do
+      connection =
+        quiet_connection(ctx,
+          keepalive: 100,
+          keepalive_tolerance: 3,
+          notify_drain: true,
+          retry: 3
+        )
+
+      %{state: state} = valid_stream_request(connection)
+      pid = connection.process_pid
+      stream_id = state.conn.next_stream_id - 2
+      goaway = <<8::24, 0x07, 0, 0::32, stream_id::32, 0::32>>
+      send(pid, {:tcp, state.conn.socket, goaway})
+      assert_receive {:elixir_grpc, :draining, ^pid}
+      assert {:draining, _} = :sys.get_state(pid)
+      assert_receive {:elixir_grpc, :connection_down, ^pid}, 2_000
     end
 
     @tag :capture_log
@@ -1221,21 +1405,23 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info - :keepalive" do
+  describe ":keepalive" do
     setup :quiet_connection
 
     test "each pong acknowledges one ping", %{state: state} do
       ping_ack = {:tcp, state.conn.socket, <<8::24, 0x06, 0x01, 0::32, 0::64>>}
 
-      {:noreply, state} = ConnectionProcess.handle_info(:keepalive, state)
+      {:keep_state, state, []} =
+        ConnectionProcess.handle_event(:state_timeout, :keepalive, :open, state)
 
-      assert {:noreply, %{pings_unacked: 2} = state} =
-               ConnectionProcess.handle_info(:keepalive, state)
+      assert {:keep_state, %{pings_unacked: 2} = state, []} =
+               ConnectionProcess.handle_event(:state_timeout, :keepalive, :open, state)
 
-      assert {:noreply, %{pings_unacked: 1} = state} =
-               ConnectionProcess.handle_info(ping_ack, state)
+      assert {:keep_state, %{pings_unacked: 1} = state, []} =
+               ConnectionProcess.handle_event(:info, ping_ack, :open, state)
 
-      assert {:noreply, %{pings_unacked: 0}} = ConnectionProcess.handle_info(ping_ack, state)
+      assert {:keep_state, %{pings_unacked: 0}, []} =
+               ConnectionProcess.handle_event(:info, ping_ack, :open, state)
     end
 
     @tag :capture_log
@@ -1243,22 +1429,23 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       :ok = :gen_tcp.close(state.conn.socket)
 
       assert {:stop, :normal, %{pings_unacked: 0, conn: conn}} =
-               ConnectionProcess.handle_info(:keepalive, state)
+               ConnectionProcess.handle_event(:state_timeout, :keepalive, :open, state)
 
       refute Mint.HTTP.open?(conn)
       assert_receive {:elixir_grpc, :connection_down, _pid}
     end
   end
 
-  describe "handle_info - :keepalive - with retry" do
+  describe ":keepalive - with retry" do
     setup ctx, do: valid_connection(ctx, retry: 3, keepalive: 60_000, keepalive_tolerance: 1)
 
     @tag :capture_log
     test "reconnects with a fresh ping count when the tolerance is exceeded", %{state: state} do
       state = %{state | pings_unacked: 1}
 
-      assert {:noreply, %{pings_unacked: 0, conn: conn}} =
-               ConnectionProcess.handle_info(:keepalive, state)
+      assert {:next_state, :open, %{pings_unacked: 0, conn: conn},
+              [{:state_timeout, 60_000, :keepalive}]} =
+               ConnectionProcess.handle_event(:state_timeout, :keepalive, :open, state)
 
       assert Mint.HTTP.open?(conn)
       refute_received {:elixir_grpc, :connection_down, _pid}
@@ -1268,7 +1455,8 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       {:ok, conn} = Mint.HTTP.close(state.conn)
       state = %{state | conn: conn}
 
-      assert {:noreply, ^state} = ConnectionProcess.handle_info(:keepalive, state)
+      assert {:keep_state, ^state} =
+               ConnectionProcess.handle_event(:info, :keepalive, :backoff, state)
     end
   end
 
@@ -1292,7 +1480,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info :reconnect" do
+  describe "reconnect" do
     setup :valid_connection_with_retry
     setup :attach_reconnect_telemetry
 
@@ -1303,7 +1491,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       attach_telemetry([:grpc, :client, :transport, :connected])
       failed_state = %{state | retry_attempt: 1}
 
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(:reconnect, failed_state)
+      assert {:next_state, :open, new_state, []} =
+               ConnectionProcess.handle_event(:state_timeout, :reconnect, :backoff, failed_state)
+
       assert Mint.HTTP.open?(new_state.conn)
       assert new_state.retry_attempt == 0
 
@@ -1323,7 +1513,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     end
   end
 
-  describe "handle_info :reconnect - unavailable" do
+  describe "reconnect - unavailable" do
     @describetag private_endpoint: ReconnectUnavailableEndpoint
     setup :start_private_endpoint
     setup :valid_connection_with_retry
@@ -1341,9 +1531,11 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
       :ok = GRPC.Server.stop_endpoint(ReconnectUnavailableEndpoint)
 
       failed_state = %{state | retry_attempt: 0, retry_timeout_ms: 10}
-      assert {:noreply, new_state} = ConnectionProcess.handle_info(:reconnect, failed_state)
+
+      assert {:next_state, :backoff, new_state, [{:state_timeout, 10, :reconnect}]} =
+               ConnectionProcess.handle_event(:state_timeout, :reconnect, :backoff, failed_state)
+
       assert new_state.retry_attempt == 1
-      assert_receive :reconnect, 5_000
 
       assert_receive {:telemetry, [:grpc, :client, :mint, :reconnect, :error], measurements,
                       metadata}
@@ -1431,7 +1623,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
         Keyword.merge([protocols: [:http2]], opts)
       )
 
-    state = :sys.get_state(pid)
+    {:open, state} = :sys.get_state(pid)
     version = Application.spec(:grpc) |> Keyword.get(:vsn)
 
     headers = [
@@ -1466,7 +1658,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
         GRPC.Codec.Proto
       )
 
-    state = :sys.get_state(pid)
+    {:open, state} = :sys.get_state(pid)
 
     %{
       request_ref: request_ref,
@@ -1521,7 +1713,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     # test as a protocol error.
     wait_until_open(pid)
 
-    state = :sys.get_state(pid)
+    {:open, state} = :sys.get_state(pid)
     version = Application.spec(:grpc) |> Keyword.get(:vsn)
 
     headers = [
@@ -1531,6 +1723,7 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
     ]
 
     %{
+      listener: listen_socket,
       process_pid: pid,
       state: state,
       port: port,
@@ -1541,7 +1734,9 @@ defmodule GRPC.Client.Adapters.Mint.ConnectionProcessTest do
   defp wait_until_open(pid, attempts_left \\ 100) do
     if attempts_left == 0, do: raise("connection did not finish the HTTP/2 handshake")
 
-    if :sys.get_state(pid).conn.state == :open do
+    {:open, state} = :sys.get_state(pid)
+
+    if state.conn.state == :open do
       :ok
     else
       Process.sleep(10)
