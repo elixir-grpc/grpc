@@ -502,6 +502,36 @@ defmodule GRPC.Client.Adapters.MintTest do
   defp strip_metadata({:error, error, _metadata}), do: {:error, error}
   defp strip_metadata(result), do: result
 
+  for type <- [:server_stream, :bidirectional_stream] do
+    test "#{type} releases the process when the first item is an error" do
+      stream = build(:client_stream, grpc_type: unquote(type))
+      {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+      monitor = Process.monitor(pid)
+      payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+      :ok = Mint.StreamResponseProcess.consume(pid, :headers, [{"grpc-status", "5"}])
+      :ok = Mint.StreamResponseProcess.done(pid)
+
+      assert {:error, %GRPC.RPCError{status: 5}} =
+               Mint.receive_data(%{stream | payload: payload}, [])
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+    end
+  end
+
+  test "the returned stream remembers EOF even for a late reader" do
+    stream = build(:client_stream, grpc_type: :server_stream)
+    {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+
+    :ok =
+      Mint.StreamResponseProcess.consume(pid, :headers, [{"content-type", "application/grpc"}])
+
+    :ok = Mint.StreamResponseProcess.consume(pid, :trailers, [{"grpc-status", "0"}])
+    {:ok, replies} = Mint.receive_data(%{stream | payload: payload}, [])
+    assert Enum.to_list(replies) == []
+    assert Enum.to_list(replies) == []
+  end
+
   test "a replacement reader of a bidi reply gets the error a killed reader was waiting for" do
     stream = build(:client_stream, grpc_type: :bidirectional_stream)
     {:ok, pid} = Mint.StreamResponseProcess.start_link(stream, true, nil)

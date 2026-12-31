@@ -11,6 +11,8 @@ if Code.ensure_loaded?(Mint.HTTP) do
     mix deps.compile grpc
     ```
 
+    A stream is single-pass and a timeout ends the call.
+
     ## Server GOAWAY
 
     When the server sends GOAWAY with `NO_ERROR`, for example after `:max_connection_age`,
@@ -318,26 +320,37 @@ if Code.ensure_loaded?(Mint.HTTP) do
          when request_type in [:bidirectional_stream, :server_stream] do
       produce_trailers? = opts[:return_headers] in [true, :lists]
 
-      stream =
-        pid
-        |> StreamResponseProcess.build_stream(
-          produce_trailers?,
-          call_timeout(grpc_stream),
-          grpc_stream.cancel_flag
-        )
-        |> Stream.map(&deadline_error(&1, grpc_stream, pid))
-        |> Stream.map(&stream_result(&1, opts))
+      case StreamResponseProcess.open_stream(
+             pid,
+             produce_trailers?,
+             call_timeout(grpc_stream),
+             grpc_stream.cancel_flag
+           ) do
+        {:ok, raw_headers, replies, drained} ->
+          stream =
+            replies
+            |> Stream.map(&deadline_error(&1, grpc_stream, pid))
+            |> Stream.map(&stream_result(&1, opts))
+            |> cancel_on_halt(grpc_stream, pid, request_type, drained)
 
-      headers_or_error = Enum.at(stream, 0)
-      # if this check fails then an error tuple will be returned
-      with {:headers, headers} <- headers_or_error do
-        stream = cancel_on_halt(stream, grpc_stream, pid, request_type)
+          if opts[:return_headers] do
+            {:headers, headers} = stream_result({:headers, raw_headers}, opts)
+            {:ok, stream, %{headers: headers}}
+          else
+            {:ok, stream}
+          end
 
-        if opts[:return_headers] do
-          {:ok, stream, %{headers: headers}}
-        else
-          {:ok, stream}
-        end
+        {:error, :deadline_exceeded} = error ->
+          deadline_error(error, grpc_stream, pid)
+
+        {:error, _} = error ->
+          # No enumerable will pull EOF after an error in place of headers.
+          quietly(fn -> :gen_statem.stop(pid, :normal, @cleanup_timeout) end)
+
+          stream_result(error, opts)
+
+        other ->
+          other
       end
     end
 
@@ -437,19 +450,22 @@ if Code.ensure_loaded?(Mint.HTTP) do
     defp earliest_deadline({:deadline, deadline}, timeout),
       do: {:deadline, min(deadline, System.monotonic_time(:millisecond) + timeout)}
 
-    defp cancel_on_halt(stream, grpc_stream, pid, :server_stream) do
+    defp cancel_on_halt(stream, grpc_stream, pid, :server_stream, drained) do
       Stream.transform(
         stream,
         fn -> false end,
         fn item, completed? -> {[item], completed?} end,
         fn _completed? -> {[], true} end,
         fn completed? ->
-          unless completed?, do: give_up_on_request(grpc_stream, pid)
+          unless completed? do
+            GRPC.Client.Stream.set_flag(drained)
+            give_up_on_request(grpc_stream, pid)
+          end
         end
       )
     end
 
-    defp cancel_on_halt(stream, _grpc_stream, _pid, _request_type), do: stream
+    defp cancel_on_halt(stream, _grpc_stream, _pid, _request_type, _drained), do: stream
 
     # The caller stopped waiting on a request that is still open. Reset it so the
     # server stops working on it, and stop the process that buffers the response:

@@ -138,8 +138,37 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
     end
   end
 
-  for method <- [:record_route, :route_chat] do
-    test "cancel #{method} on Mint while a read is waiting" do
+  test "halting one Mint reader releases another reader between pulls" do
+    with_channel(Mint, fn channel, connection ->
+      request = %Rectangle{lo: %Point{latitude: 1}}
+      assert {:ok, replies} = Stub.list_features(channel, request)
+      assert_receive {:serving, _handler}, 1_000
+      monitor = monitor_response(connection)
+
+      owner = self()
+
+      reader =
+        Task.async(fn ->
+          Enum.map(replies, fn reply ->
+            send(owner, :between_reads)
+
+            receive do
+              :resume -> reply
+            end
+          end)
+        end)
+
+      assert_receive :between_reads, 1_000
+      assert [ok: %Feature{name: "2"}] = Enum.take(replies, 1)
+      assert_receive {:DOWN, ^monitor, :process, _, :normal}, 1_000
+      send(reader.pid, :resume)
+      assert [ok: %Feature{name: "1"}] = Task.await(reader)
+      check_normal_call(channel, connection)
+    end)
+  end
+
+  for method <- [:record_route, :route_chat], stage <- [:before, :after] do
+    test "cancel #{method} on Mint #{stage} headers while a read is waiting" do
       with_channel(Mint, fn channel, connection ->
         stream = apply(Stub, unquote(method), [channel])
         assert_receive {:serving, handler}, 1_000
@@ -160,14 +189,18 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
           end)
 
         assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:get_response, _}}}, 1_000
-        send(handler, :send_headers)
 
-        assert_receive {:trace, ^pid, :receive,
-                        {:"$gen_call", _, {:consume_response, {:headers, _}}}},
-                       1_000
+        if unquote(stage) == :after do
+          send(handler, :send_headers)
 
-        # The next message is handled after the headers.
-        :sys.get_state(pid)
+          assert_receive {:trace, ^pid, :receive,
+                          {:"$gen_call", _, {:consume_response, {:headers, _}}}},
+                         1_000
+
+          # The next message is handled after the headers.
+          :sys.get_state(pid)
+        end
+
         :erlang.trace(pid, false, [:receive])
         GRPC.Stub.cancel(stream)
 
@@ -176,6 +209,7 @@ defmodule GRPC.Integration.ClientRequestCancelTest do
         assert %{requests: requests} = :sys.get_state(connection)
         assert requests == %{}
         send(handler, :finish)
+        check_normal_call(channel, connection)
       end)
     end
   end

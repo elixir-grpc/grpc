@@ -396,6 +396,56 @@ defmodule GRPC.Client.ConnectionTest do
   end
 
   describe "connect/2 - distributed named channels" do
+    test "a remote Mint reader can time out, exit, and be replaced without losing replies" do
+      alias GRPC.Client.Adapters.Mint.StreamResponseProcess
+      {owner, reader} = mint_peers()
+      {pid, _} = mint_response(owner, :server_stream)
+      timed = StreamResponseProcess.build_stream(pid, true, 10)
+      assert [error: :deadline_exceeded] = @peer.call(reader, Enum, :to_list, [timed])
+
+      expired = {:deadline, System.monotonic_time(:millisecond) - 1}
+      expired_read = StreamResponseProcess.build_stream(pid, true, expired)
+      assert [error: :deadline_exceeded] = @peer.call(reader, Enum, :to_list, [expired_read])
+
+      replies = StreamResponseProcess.build_stream(pid, true, :infinity)
+      waiting = @peer.call(reader, :erlang, :spawn, [Enum, :to_list, [replies]])
+      assert_reader_monitors(owner, pid, [{:process, waiting}])
+      @peer.call(reader, Process, :exit, [waiting, :kill])
+      assert_reader_monitors(owner, pid, [])
+
+      :ok =
+        @peer.call(owner, StreamResponseProcess, :consume, [pid, :headers, [{"grpc-status", "0"}]])
+
+      :ok = @peer.call(owner, StreamResponseProcess, :done, [pid])
+      assert [headers: %{"grpc-status" => "0"}] = @peer.call(reader, Enum, :to_list, [replies])
+      refute @peer.call(owner, Process, :alive?, [pid])
+    end
+
+    test "Mint streams can be opened on one node and enumerated on another" do
+      alias GRPC.Client.Adapters.Mint.StreamResponseProcess
+      {owner, reader} = mint_peers()
+
+      for type <- [:server_stream, :bidirectional_stream] do
+        {pid, stream} = mint_response(owner, type)
+
+        :ok =
+          @peer.call(owner, StreamResponseProcess, :consume, [
+            pid,
+            :headers,
+            [{"content-type", "application/grpc"}]
+          ])
+
+        {:ok, replies} = @peer.call(owner, GRPC.Stub, :recv, [stream])
+        reply = build(:hello_reply_rpc)
+        message = Protobuf.encode(reply)
+        frame = <<0, byte_size(message)::32, message::binary>>
+        :ok = @peer.call(owner, StreamResponseProcess, :consume, [pid, :data, frame])
+        error = GRPC.RPCError.exception(:unavailable, "lost")
+        :ok = @peer.call(owner, StreamResponseProcess, :consume, [pid, :error, error])
+        assert [ok: ^reply, error: ^error] = @peer.call(reader, Enum, :to_list, [replies])
+      end
+    end
+
     test "named Gun channels own independent local transports across connected nodes" do
       {:ok, _, port} = GRPC.Server.start(FeatureServer, 0)
 
@@ -494,6 +544,42 @@ defmodule GRPC.Client.ConnectionTest do
     pid = whereis_name(ref)
     %{lb_state: %{tid: tid}} = :sys.get_state(pid)
     tid
+  end
+
+  defp mint_peers do
+    {owner, owner_node} = start_peer()
+    on_exit(fn -> stop_peer(owner) end)
+    {reader, _} = start_peer()
+    on_exit(fn -> stop_peer(reader) end)
+    assert :pong == @peer.call(reader, :net_adm, :ping, [owner_node])
+    {owner, reader}
+  end
+
+  defp mint_response(owner, type) do
+    alias GRPC.Client.Adapters.Mint.StreamResponseProcess
+    flag = if type == :bidirectional_stream, do: @peer.call(owner, :atomics, :new, [1, []])
+    stream = build(:client_stream, grpc_type: type, cancel_flag: flag)
+
+    {:ok, pid} =
+      @peer.call(owner, :gen_statem, :start, [StreamResponseProcess, {stream, true, nil}, []])
+
+    payload = %{stream_response_pid: pid, response: {:ok, %{request_ref: make_ref()}}}
+    {pid, %{stream | payload: payload}}
+  end
+
+  defp assert_reader_monitors(peer, pid, expected) do
+    deadline = System.monotonic_time(:millisecond) + 2_000
+    wait_for_monitors(peer, pid, expected, deadline)
+  end
+
+  defp wait_for_monitors(peer, pid, expected, deadline) do
+    {:monitors, monitors} = @peer.call(peer, Process, :info, [pid, :monitors])
+
+    if monitors != expected and System.monotonic_time(:millisecond) < deadline do
+      wait_for_monitors(peer, pid, expected, deadline)
+    else
+      assert monitors == expected
+    end
   end
 
   defp start_peer do
