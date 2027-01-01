@@ -369,6 +369,10 @@ if Code.ensure_loaded?(Mint.HTTP) do
         )
         |> Enum.to_list()
 
+      with %GRPC.Client.Retry.Attempt{} = attempt <- responses[:attempt] do
+        GRPC.Client.Retry.Attempt.record(attempt)
+      end
+
       with :ok <- check_for_error(responses),
            {:ok, data} <- Keyword.fetch(responses, :ok) do
         if opts[:return_headers] do
@@ -552,7 +556,7 @@ if Code.ensure_loaded?(Mint.HTTP) do
            opts,
            body
          ) do
-      headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
+      headers = Adapter.request_headers(stream, opts)
       deadline = request_deadline(opts[:timeout])
 
       {:ok, stream_response_pid} =

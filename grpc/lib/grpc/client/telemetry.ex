@@ -48,6 +48,9 @@ defmodule GRPC.Client.Telemetry do
   end
 
   @doc false
+  def clear_rpc_failure, do: Process.delete(@failure_key)
+
+  @doc false
   def mark_rpc_failure(stage, reason) do
     Process.put(@failure_key, {stage, reason})
     :ok

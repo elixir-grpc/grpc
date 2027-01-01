@@ -40,6 +40,8 @@ if Code.ensure_loaded?(:gun) do
       GenServer.call(pid, {:await, deadline}, :infinity)
     catch
       :exit, _reason ->
+        # What this process had received is lost, so a retry is not safe.
+        GRPC.Client.Retry.Attempt.response_started()
         @terminated_stream_error
     end
 

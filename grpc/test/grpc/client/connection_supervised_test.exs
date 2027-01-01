@@ -101,6 +101,25 @@ defmodule GRPC.Client.ConnectionSupervisedTest do
   end
 
   describe "child_spec/1 and start_link/1" do
+    test "retry settings follow the connection lifetime when a name is reused" do
+      name = unique_name("retry_settings")
+      opts = [name: name, target: "ipv4:127.0.0.1:50051", adapter: GRPC.Test.ClientAdapter]
+      config = %{"retryThrottling" => %{"maxTokens" => 10, "tokenRatio" => 0.1}}
+      start_supervised!({Connection, [default_service_config: config] ++ opts})
+      assert :ok = Connection.await_ready(name, 1_000)
+      assert %{throttle: %{tokens: tokens}} = Connection.retry_settings(name)
+      assert is_reference(tokens)
+      assert :persistent_term.get({Connection, :retry_settings, name}, nil) == nil
+
+      stop_supervised!({Connection, name})
+      wait_until(fn -> Registry.lookup(GRPC.Client.Registry, {Connection, name}) == [] end)
+      assert Connection.retry_settings(name) == nil
+
+      start_supervised!({Connection, opts})
+      assert :ok = Connection.await_ready(name, 1_000)
+      assert Connection.retry_settings(name) == nil
+    end
+
     test "starts a named connection from an inline child spec" do
       name = unique_name("inline")
 

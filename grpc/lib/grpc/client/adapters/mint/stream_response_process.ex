@@ -33,6 +33,7 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   alias GRPC.Client.Adapter
   alias GRPC.Client.ErrorMetadata
+  alias GRPC.Client.Retry.Attempt
 
   defstruct [
     :grpc_stream,
@@ -43,6 +44,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     :responses,
     :readers,
     :drained,
+    initial_block: nil,
+    response_started?: false,
     headers: %{},
     buffer: <<>>
   ]
@@ -182,6 +185,9 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {response, source}
   end
 
+  @doc false
+  def response_started(pid), do: produce(pid, :response_started)
+
   @doc """
   Inform that the stream has finished. The process stops once all
   responses are read.
@@ -265,6 +271,12 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   end
 
   # A refused reply asks for the reset again for as long as the body keeps coming.
+  # The peer answered with an HTTP status the client refuses. The error that
+  # follows is not a failure in place of a response.
+  def handle_event({:call, from}, {:consume_response, :response_started}, state, data) do
+    {:next_state, state, %{data | response_started?: true}, [{:reply, from, :ok}]}
+  end
+
   def handle_event({:call, from}, {:consume_response, {:data, _}}, :refused, data) do
     deliver(:refused, data, [{:reply, from, :cancel}])
   end
@@ -283,16 +295,18 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
 
   def handle_event(
         {:call, from},
-        {:consume_response, {:headers, headers}},
+        {:consume_response, {:headers, raw_headers}},
         :awaiting_headers,
         data
       ) do
-    headers = Adapter.decode_headers(headers)
+    headers = Adapter.decode_headers(raw_headers)
     accepted = data.grpc_stream.accepted_compressors
 
     data = %{
       data
       | headers: headers,
+        initial_block: raw_headers,
+        response_started?: true,
         compressor: get_compressor(headers["grpc-encoding"], accepted)
     }
 
@@ -332,7 +346,15 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     end
   end
 
-  def handle_event({:call, from}, {:consume_response, {:error, error}}, _state, data) do
+  def handle_event({:call, from}, {:consume_response, {:error, error}}, state, data) do
+    attempt =
+      if state == :awaiting_headers and not data.response_started? do
+        %Attempt{headers?: false, origin: error_origin(error)}
+      else
+        %Attempt{headers?: true}
+      end
+
+    data = put_attempt(data, attempt)
     data = enqueue({:error, map_reset_error(error, data.deadline)}, data)
     deliver(:failed, data, [{:reply, from, :ok}])
   end
@@ -341,7 +363,10 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     deliver(:succeeded, data, [{:reply, from, :ok}])
   end
 
+  # One block that ends the stream: a trailers-only response.
   def handle_event({:call, from}, {:consume_response, :done}, :initial_status, data) do
+    attempt = %Attempt{headers?: false, origin: :remote, trailers: data.initial_block}
+    data = put_attempt(data, attempt)
     {state, data} = resolve(:headers, data.headers, %{data | headers: %{}})
     deliver(state, data, [{:reply, from, :ok}])
   end
@@ -355,6 +380,35 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     error = GRPC.RPCError.exception(:cancelled, "The operation was cancelled")
     deliver(:failed, enqueue({:error, error}, data), [{:reply, from, :ok}])
   end
+
+  # Only a unary call that can be retried asks for the evidence.
+  defp put_attempt(%{grpc_stream: %{payload: %{track_attempt?: true}}} = data, attempt),
+    do: %{data | responses: :queue.in({:attempt, attempt}, data.responses)}
+
+  defp put_attempt(data, _attempt), do: data
+
+  defp error_origin(%{__struct__: Mint.HTTPError, reason: {:server_closed_request, _}}),
+    do: :remote
+
+  defp error_origin(%{__struct__: Mint.HTTPError, reason: {:server_closed_connection, _, _}}),
+    do: :transport
+
+  defp error_origin(%{__struct__: Mint.HTTPError, reason: reason})
+       when reason in [:closed, :closed_for_writing, :unprocessed],
+       do: :transport
+
+  defp error_origin(%{__struct__: Mint.TransportError}), do: :transport
+
+  # The connection process reports a lost connection and GOAWAY this way.
+  defp error_origin(%GRPC.RPCError{status: status}) do
+    if status == GRPC.Status.unavailable() do
+      :transport
+    else
+      :unknown
+    end
+  end
+
+  defp error_origin(_), do: :unknown
 
   # The connection's own deadline remains authoritative even with clock skew.
   defp local_expiry({:remote, :infinity}, deadline), do: deadline || :infinity

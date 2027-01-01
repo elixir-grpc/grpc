@@ -114,7 +114,8 @@ defmodule GRPC.Stub do
       returns its metadata. See `GRPC.Client.ErrorMetadata`. Default is `false`.
     * `:on_request` - for unary and server-streaming calls, a function called
       after dispatch and before waiting for the reply. It receives a zero-arity
-      function that cancels this attempt. You can pass it to another process:
+      function. That function cancels the call and all its retries. You can send it
+      to a different process:
 
           owner = self()
           Task.async(fn ->
@@ -131,6 +132,68 @@ defmodule GRPC.Stub do
 
   Any other option raises `ArgumentError`.
 
+  ### Retries
+
+  A service config can set a retry policy for unary calls. Without a policy, the
+  client does not retry a call. A service config from the resolver replaces
+  `:default_service_config` of `connect/2`. An empty object from the resolver
+  also replaces it.
+
+  **The server can process the same request more than one time.** The server can
+  complete a request, but the client can receive no response. Configure retries
+  only for methods that are safe to run again.
+
+      GRPC.Stub.connect("localhost:50051",
+        default_service_config: %{
+          "methodConfig" => [
+            %{
+              "name" => [%{"service" => "helloworld.Greeter", "method" => "SayHello"}],
+              "retryPolicy" => %{
+                "maxAttempts" => 3,
+                "initialBackoff" => "0.1s",
+                "maxBackoff" => "1s",
+                "backoffMultiplier" => 2,
+                "retryableStatusCodes" => ["UNAVAILABLE"]
+              }
+            }
+          ],
+          "retryThrottling" => %{"maxTokens" => 10, "tokenRatio" => 0.1}
+        }
+      )
+
+  The client uses the first entry that matches the method, in this sequence:
+
+    1. An entry with a `name` that has the service and the method.
+    2. An entry with a `name` that has only the service.
+    3. An entry with a `name` of `%{}`.
+
+  The client does not merge entries. `maxAttempts` includes the first attempt.
+
+  The client retries a call only if all these conditions apply:
+
+    * The server or the connection caused the error.
+    * The status is in `retryableStatusCodes`.
+    * The client received no response headers before the error.
+
+  The delay between attempts increases exponentially, with a jitter of ±20%. A
+  `grpc-retry-pushback-ms` value from the server replaces the delay. A negative or
+  incorrect value prevents more retries. `:timeout` or `:deadline` applies to all
+  attempts and delays together. Interceptors and the RPC telemetry span see only
+  one call. Each retry sends the `grpc-previous-rpc-attempts` header.
+
+  The client does not support these functions:
+
+    * Retries of streaming RPCs
+    * Hedging
+    * Transparent retries
+    * The `timeout` field of `methodConfig`
+
+  The client does not retry a request that it could not send. For example, this
+  occurs if there is no connection. If a connection closes during a call, the
+  adapters report different statuses. Gun reports `INTERNAL`, and Mint reports
+  `UNAVAILABLE`. On Gun, a policy retries this error only if it includes
+  `INTERNAL`.
+
   ### Name collisions
 
   If two RPC names give the same snake case name (`ProcessData` and `process_data`),
@@ -143,6 +206,7 @@ defmodule GRPC.Stub do
 
   alias GRPC.Channel
   alias GRPC.Client.Connection
+  alias GRPC.Client.Retry
 
   @default_timeout 10_000
 
@@ -549,6 +613,7 @@ defmodule GRPC.Stub do
               cancel_flag: if(req_stream && response_stream, do: :atomics.new(1, []))
           }
           |> GRPC.Client.Stream.put_payload(:__pool_lease_handle__, lease_handle)
+          |> GRPC.Client.Stream.put_payload(:__origin_channel__, channel)
 
         if req_stream || response_stream do
           try do
@@ -909,11 +974,7 @@ defmodule GRPC.Stub do
 
       with :ok <- GRPC.Client.Stream.check_message_length(message) do
         {callback, opts} = Keyword.pop(opts, :on_request)
-
-        s
-        |> channel.adapter.send_request(message, request_opts(s, opts))
-        |> notify_request(callback)
-        |> recv(opts)
+        dispatch_request(s, message, opts, callback)
       end
     end
 
@@ -940,6 +1001,104 @@ defmodule GRPC.Stub do
     end
 
     run_interceptors(channel, last).(stream, req)
+  end
+
+  defp dispatch_request(%{server_stream: true} = stream, message, opts, callback),
+    do: send_and_recv(stream, message, opts, &notify_request(&1, callback))
+
+  defp dispatch_request(stream, message, opts, callback) do
+    settings = Connection.retry_settings(stream.payload.__origin_channel__.ref)
+
+    case Retry.plan(settings, stream.path, IO.iodata_length(message)) do
+      {nil, throttle} ->
+        result = send_and_recv(stream, message, opts, &notify_request(&1, callback))
+        Retry.record_result(throttle, result)
+        result
+
+      {policy, throttle} ->
+        retried_request(stream, message, opts, callback, {policy, throttle})
+    end
+  end
+
+  defp retried_request(stream, message, opts, callback, {policy, throttle}) do
+    stream = GRPC.Client.Stream.put_payload(stream, :track_attempt?, true)
+
+    Retry.run(policy, throttle, opts, fn
+      0, admit, call ->
+        {:ok, opts} = admit.()
+        send_and_recv(stream, message, opts, &watch_cancel(&1, callback && call, callback))
+
+      previous, admit, call ->
+        send_again(stream, message, opts, {callback && call, previous, admit})
+    end)
+  end
+
+  defp send_and_recv(stream, message, opts, on_sent) do
+    sent =
+      stream
+      |> stream.channel.adapter.send_request(message, request_opts(stream, opts))
+      |> then(on_sent)
+
+    # Armed after `on_sent`, which may make calls of its own.
+    if sent.payload[:track_attempt?] do
+      Retry.Attempt.arm()
+    end
+
+    recv(sent, opts)
+  end
+
+  # Each retry picks a connection anew. Only the transport of the pick is taken, so
+  # that changes interceptors made to the channel stay.
+  defp send_again(stream, message, opts, {call, previous, admit}) do
+    origin = stream.payload.__origin_channel__
+
+    case acquire_channel(origin, opts) do
+      {:ok, picked, pool_lease} ->
+        lease_handle =
+          if pool_lease do
+            %{channel: origin, lease: pool_lease, atomics: :atomics.new(1, [])}
+          end
+
+        transport = Map.take(picked, [:host, :port, :scheme, :cred, :adapter_payload, :pool])
+
+        stream =
+          %{stream | channel: struct!(stream.channel, transport)}
+          |> GRPC.Client.Stream.put_payload(:__pool_lease_handle__, lease_handle)
+          |> GRPC.Client.Stream.put_payload(:previous_attempts, previous)
+
+        GRPC.Client.Telemetry.clear_rpc_failure()
+
+        try do
+          with {:ok, opts} <- admit.() do
+            send_and_recv(stream, message, opts, &watch_cancel(&1, call, nil))
+          end
+        after
+          release_stream_lease(stream)
+        end
+
+      {:error, _} ->
+        :unavailable
+    end
+  end
+
+  defp watch_cancel(stream, nil, _callback), do: stream
+
+  defp watch_cancel(stream, call, callback) do
+    stream = Retry.track(call, stream)
+
+    if callback do
+      cancel = Retry.cancel_fun(call)
+
+      try do
+        callback.(cancel)
+      catch
+        kind, reason ->
+          cancel.()
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+    end
+
+    stream
   end
 
   # Per-call metadata is added separately from the headers seen by interceptors.

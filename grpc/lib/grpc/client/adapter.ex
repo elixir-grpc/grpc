@@ -48,6 +48,21 @@ defmodule GRPC.Client.Adapter do
 
   @optional_callbacks validate_opts: 1
 
+  # The request headers, with the count of earlier attempts of a retried call. The
+  # name is reserved, so callers cannot set it through metadata.
+  @doc false
+  def request_headers(stream, opts) do
+    headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
+
+    case stream.payload do
+      %{previous_attempts: previous} when previous > 0 ->
+        headers ++ [{"grpc-previous-rpc-attempts", Integer.to_string(previous)}]
+
+      _ ->
+        headers
+    end
+  end
+
   @doc false
   @spec decode_reply(module(), binary(), module()) :: {:ok, term()} | {:error, %GRPC.RPCError{}}
   def decode_reply(codec, message, response_module) do

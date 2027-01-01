@@ -60,6 +60,7 @@ if Code.ensure_loaded?(:gun) do
 
     alias GRPC.Client.Adapter
     alias GRPC.Client.Adapters.Gun.ConnectionProcess
+    alias GRPC.Client.Retry.Attempt
 
     @default_tcp_opts [nodelay: true]
     @max_retries 100
@@ -243,7 +244,7 @@ if Code.ensure_loaded?(:gun) do
            opts,
            deadline
          ) do
-      headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
+      headers = Adapter.request_headers(stream, opts)
       {:ok, data, _} = GRPC.Message.to_data(message, opts)
 
       case call_connection(conn_pid, fn ->
@@ -448,7 +449,12 @@ if Code.ensure_loaded?(:gun) do
       case GRPC.Client.Adapters.Gun.StreamResponseProcess.await(response_pid, deadline) do
         {:response, fin, status, headers} ->
           with :ok <- GRPC.Client.HTTPStatus.check(status, headers, codec) do
+            record_response(fin, headers)
             {:response, Adapter.decode_headers(headers), fin}
+          else
+            error ->
+              Attempt.response_started()
+              error
           end
 
         data = {:data, _, _} ->
@@ -467,14 +473,18 @@ if Code.ensure_loaded?(:gun) do
           if deadline <= System.monotonic_time(:millisecond) do
             deadline_exceeded()
           else
+            Attempt.failed(:transport)
             connection_error(:closed)
           end
 
         {:error, {:connection_error, msg}} ->
+          Attempt.failed(:transport)
           connection_error(msg)
 
         {:error, {:stream_error, msg}} ->
           GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :stream_error)
+
+          Attempt.failed(reset_origin(msg))
 
           status =
             case msg do
@@ -486,6 +496,7 @@ if Code.ensure_loaded?(:gun) do
 
         # Gun's own way to report a gone connection, e.g. `{:down, :normal}`
         {:error, {reason, msg}} when reason in [:down, :noproc, :normal, :shutdown] ->
+          Attempt.failed(:transport)
           connection_error({reason, msg})
 
         {:error, {reason, msg}} ->
@@ -500,6 +511,23 @@ if Code.ensure_loaded?(:gun) do
            )}
       end
     end
+
+    # A block with a status that ends the stream is a trailers-only response. Any
+    # other block starts the response, after which the call cannot be retried.
+    defp record_response(fin, headers) do
+      if fin == :fin and List.keymember?(headers, "grpc-status", 0) do
+        Attempt.record(%Attempt{headers?: false, origin: :remote, trailers: headers})
+      else
+        Attempt.response_started()
+      end
+    end
+
+    # Gun reports its own protocol errors on a stream the same way as a reset, and
+    # a lost connection as an error on each of its streams.
+    defp reset_origin({:stream_error, _, :"Stream reset by server."}), do: :remote
+    defp reset_origin(:closed), do: :transport
+    defp reset_origin({:goaway, _, _}), do: :transport
+    defp reset_origin(_), do: :unknown
 
     def retry_fun(retries, _opts) do
       curr = @max_retries - retries + 1
